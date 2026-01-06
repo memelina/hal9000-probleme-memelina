@@ -517,6 +517,8 @@ ThreadYield(
     {
         pThread->TickCountEarly++;
     }
+    // Increment TimesYielded every time the thread yields
+    pThread->TimesYielded++;
     pThread->State = ThreadStateReady;
     _ThreadSchedule();
     ASSERT( !LockIsOwner(&m_threadSystemData.ReadyThreadsLock));
@@ -593,6 +595,8 @@ ThreadExit(
 
     pThread->State = ThreadStateDying;
     pThread->ExitStatus = ExitStatus;
+    // Print the number of times the thread yielded
+    LOG_INFO("Thread [tid = 0x%X] yielded %u times", pThread->Id, (unsigned)pThread->TimesYielded);
     ExEventSignal(&pThread->TerminationEvt);
 
     ProcessNotifyThreadTermination(pThread);

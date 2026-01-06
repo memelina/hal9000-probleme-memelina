@@ -92,6 +92,9 @@ typedef struct _THREAD
     PVOID                   UserStack;
 
     struct _PROCESS*        Process;
+
+    // Counts how many times the thread has yielded the processor
+    QWORD                   TimesYielded;
 } THREAD, *PTHREAD;
 
 //******************************************************************************

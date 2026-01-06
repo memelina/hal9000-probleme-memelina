@@ -1,0 +1,36 @@
+diff --git a/HAL/HAL9000/headers/executive/thread_internal.h b/HAL/HAL9000/headers/executive/thread_internal.h
+index 64103a8..05a8e33 100644
+--- a/HAL/HAL9000/headers/executive/thread_internal.h
++++ b/HAL/HAL9000/headers/executive/thread_internal.h
+@@ -92,6 +92,9 @@ typedef struct _THREAD
+     PVOID                   UserStack;
+ 
+     struct _PROCESS*        Process;
++
++    // Counts how many times the thread has yielded the processor
++    QWORD                   TimesYielded;
+ } THREAD, *PTHREAD;
+ 
+ //******************************************************************************
+diff --git a/HAL/HAL9000/src/executive/thread.c b/HAL/HAL9000/src/executive/thread.c
+index 99751af..1c57859 100644
+--- a/HAL/HAL9000/src/executive/thread.c
++++ b/HAL/HAL9000/src/executive/thread.c
+@@ -517,6 +517,8 @@ ThreadYield(
+     {
+         pThread->TickCountEarly++;
+     }
++    // Increment TimesYielded every time the thread yields
++    pThread->TimesYielded++;
+     pThread->State = ThreadStateReady;
+     _ThreadSchedule();
+     ASSERT( !LockIsOwner(&m_threadSystemData.ReadyThreadsLock));
+@@ -593,6 +595,8 @@ ThreadExit(
+ 
+     pThread->State = ThreadStateDying;
+     pThread->ExitStatus = ExitStatus;
++    // Print the number of times the thread yielded
++    LOG_INFO("Thread [tid = 0x%X] yielded %u times", pThread->Id, (unsigned)pThread->TimesYielded);
+     ExEventSignal(&pThread->TerminationEvt);
+ 
+     ProcessNotifyThreadTermination(pThread);
