@@ -1,0 +1,75 @@
+diff --git a/HAL/HAL9000/headers/core/cpu/smp.h b/HAL/HAL9000/headers/core/cpu/smp.h
+index 768396f..1fd81f4 100644
+--- a/HAL/HAL9000/headers/core/cpu/smp.h
++++ b/HAL/HAL9000/headers/core/cpu/smp.h
+@@ -2,6 +2,7 @@
+ 
+ #include "list.h"
+ #include "ipc.h"
++#include "barrier.h"
+ 
+ typedef BYTE CPU_AFFINITY;
+ 
+diff --git a/HAL/HAL9000/headers/core/barrier.h b/HAL/HAL9000/headers/core/barrier.h
+new file mode 100644
+index 0000000..e6d6408
+--- /dev/null
++++ b/HAL/HAL9000/headers/core/barrier.h
+@@ -0,0 +1,19 @@
++#pragma once
++
++#include "cal_types.h"
++
++typedef struct _BARRIER
++{
++    DWORD NoOfParticipants;
++    volatile DWORD Counter;
++    volatile DWORD Sense;
++} BARRIER, *PBARRIER;
++
++void BarrierInit(
++    PBARRIER        Barrier,
++    DWORD           NoOfParticipants
++    );
++
++void BarrierWait(
++    PBARRIER        Barrier
++    );
+diff --git a/HAL/HAL9000/src/core/barrier.c b/HAL/HAL9000/src/core/barrier.c
+new file mode 100644
+index 0000000..6b32c97
+--- /dev/null
++++ b/HAL/HAL9000/src/core/barrier.c
+@@ -0,0 +1,31 @@
++#include "barrier.h"
++#include "cal_atomic.h"
++
++void BarrierInit(
++    PBARRIER Barrier,
++    DWORD NoOfParticipants
++    )
++{
++    Barrier->NoOfParticipants = NoOfParticipants;
++    Barrier->Counter = 0;
++    Barrier->Sense = 0;
++}
++
++void BarrierWait(
++    PBARRIER Barrier
++    )
++{
++    DWORD sense = Barrier->Sense;
++    DWORD count = AtomicIncrement32(&Barrier->Counter);
++    if (count == Barrier->NoOfParticipants)
++    {
++        Barrier->Counter = 0;
++        Barrier->Sense = !sense;
++    }
++    else
++    {
++        while (Barrier->Sense == sense)
++        {
++            // busy-wait
++        }
++    }
++}
