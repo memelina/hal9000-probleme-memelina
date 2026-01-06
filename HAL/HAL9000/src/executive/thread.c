@@ -15,7 +15,8 @@
 #include "cal_assembly.h"
 #include "cal_seh.h"
 
-#define TID_INCREMENT               4
+#include "data_type.h"
+#define TID_DECREMENT               1
 
 #define THREAD_TIME_SLICE           1
 
@@ -47,6 +48,8 @@ typedef struct _THREAD_SYSTEM_DATA
 // DO NOT CHANGE THE NAME OF THIS VARIABLE
 static THREAD_SYSTEM_DATA m_threadSystemData;
 
+
+
 ALWAYS_INLINE
 static
 TID
@@ -54,9 +57,9 @@ _ThreadSystemGetNextTid(
     void
     )
 {
-    static volatile TID __currentTid = 0;
-
-    return AtomicExchangeAdd64(&__currentTid, TID_INCREMENT);
+    static volatile TID __currentTid = MAX_QWORD;
+    // Allocate TIDs in decreasing order
+    return AtomicExchangeAdd64(&__currentTid, (TID)(-TID_DECREMENT));
 }
 
 static
@@ -822,6 +825,7 @@ _ThreadInit(
         strcpy(pThread->Name, Name);
 
         pThread->Id = _ThreadSystemGetNextTid();
+        LOG("Thread [tid = 0x%llX] is being created\n", pThread->Id);
         pThread->State = ThreadStateBlocked;
         pThread->Priority = Priority;
 
