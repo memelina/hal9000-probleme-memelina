@@ -1,0 +1,390 @@
+diff --git a/HAL/HAL9000/headers/apps/cmd_condvar_helper.h b/HAL/HAL9000/headers/apps/cmd_condvar_helper.h
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/HAL/HAL9000/headers/apps/cmd_condvar_helper.h
+@@ -0,0 +1,8 @@
++#pragma once
++
++#include "cal_annotate.h"
++
++void
++(CDECL CmdTestCondVar)(
++    IN          QWORD       NumberOfParameters
++    );
+diff --git a/HAL/HAL9000/headers/executive/condvar.h b/HAL/HAL9000/headers/executive/condvar.h
+new file mode 100644
+index 0000000..2345678
+--- /dev/null
++++ b/HAL/HAL9000/headers/executive/condvar.h
+@@ -0,0 +1,81 @@
++#pragma once
++
++#include "common_lib.h"
++#include "list.h"
++
++struct _MUTEX;
++struct _THREAD;
++
++typedef struct _CONDITIONAL_VARIABLE
++{
++    LIST_ENTRY              WaiterList;
++} CONDITIONAL_VARIABLE, *PCONDITIONAL_VARIABLE;
++
++//******************************************************************************
++// Function:     CondVariableInit
++// Description:  Initializes a condition variable.
++// Returns:      void
++// Parameter:    OUT PCONDITIONAL_VARIABLE CondVariable
++//******************************************************************************
++_No_competing_thread_
++void
++CondVariableInit(
++    OUT     PCONDITIONAL_VARIABLE   CondVariable
++    );
++
++//******************************************************************************
++// Function:     CondVariableWait
++// Description:  Atomically releases Lock and waits for CondVariable to be 
++//               signaled by some other piece of code. After CondVariable is 
++//               signaled, Lock is reacquired before returning. The lock must 
++//               be held before calling this function.
++//               
++//               This is a Mesa-style monitor (not Hoare-style). Typically 
++//               the caller must recheck the condition after wait completes.
++// Returns:      void
++// Parameter:    INOUT PCONDITIONAL_VARIABLE CondVariable
++// Parameter:    INOUT PMUTEX Lock - must be held before calling
++// NOTE:         This function may sleep, so it cannot be called within 
++//               an interrupt handler.
++//******************************************************************************
++void
++CondVariableWait(
++    INOUT   PCONDITIONAL_VARIABLE   CondVariable,
++    INOUT   struct _MUTEX*          Lock
++    );
++
++//******************************************************************************
++// Function:     CondVariableSignal
++// Description:  If any threads are waiting on CondVariable (protected by 
++//               Lock), then this function signals one of them to wake up 
++//               from its wait. Lock must be held before calling this function.
++// Returns:      void
++// Parameter:    INOUT PCONDITIONAL_VARIABLE CondVariable
++// Parameter:    INOUT PMUTEX Lock - must be held before calling
++// NOTE:         An interrupt handler cannot acquire a lock, so it does not
++//               make sense to call this within an interrupt handler.
++//******************************************************************************
++void
++CondVariableSignal(
++    INOUT   PCONDITIONAL_VARIABLE   CondVariable,
++    INOUT   struct _MUTEX*          Lock
++    );
++
++//******************************************************************************
++// Function:     CondVariableBroadcast
++// Description:  Wakes up all threads, if any, waiting on CondVariable 
++//               (protected by Lock). Lock must be held before calling 
++//               this function.
++// Returns:      void
++// Parameter:    INOUT PCONDITIONAL_VARIABLE CondVariable
++// Parameter:    INOUT PMUTEX Lock - must be held before calling
++// NOTE:         An interrupt handler cannot acquire a lock, so it does not
++//               make sense to call this within an interrupt handler.
++//******************************************************************************
++void
++CondVariableBroadcast(
++    INOUT   PCONDITIONAL_VARIABLE   CondVariable,
++    INOUT   struct _MUTEX*          Lock
++    );
+diff --git a/HAL/HAL9000/src/apps/cmd_condvar_helper.c b/HAL/HAL9000/src/apps/cmd_condvar_helper.c
+new file mode 100644
+index 0000000..3456789
+--- /dev/null
++++ b/HAL/HAL9000/src/apps/cmd_condvar_helper.c
+@@ -0,0 +1,164 @@
++#include "HAL9000.h"
++#include "cmd_condvar_helper.h"
++#include "condvar.h"
++#include "mutex.h"
++#include "thread.h"
++#include "print.h"
++
++// Global test structure for producer-consumer pattern
++typedef struct _CONDVAR_TEST_CONTEXT
++{
++    MUTEX Lock;
++    CONDITIONAL_VARIABLE ProducerSignal;
++    CONDITIONAL_VARIABLE ConsumerSignal;
++    QWORD Buffer;
++    BOOLEAN DataAvailable;
++    DWORD ProducedCount;
++    DWORD ConsumedCount;
++} CONDVAR_TEST_CONTEXT, *PCONDVAR_TEST_CONTEXT;
++
++static CONDVAR_TEST_CONTEXT g_TestContext;
++
++static
++STATUS
++(CDECL MS_ABI _ProducerThread)(
++    IN_OPT      PVOID       Context
++    )
++{
++    PCONDVAR_TEST_CONTEXT pCtx = (PCONDVAR_TEST_CONTEXT)Context;
++    DWORD itemCount = 5;
++
++    for (DWORD i = 0; i < itemCount; ++i)
++    {
++        MutexAcquire(&pCtx->Lock);
++
++        // Wait while buffer is full (data available)
++        while (pCtx->DataAvailable)
++        {
++            printf("Producer waiting for buffer space...\n");
++            CondVariableWait(&pCtx->ProducerSignal, &pCtx->Lock);
++        }
++
++        // Produce item
++        pCtx->Buffer = 0x1000 + i;
++        pCtx->DataAvailable = TRUE;
++        pCtx->ProducedCount++;
++        printf("Producer produced item #%d (value: 0x%llX)\n", pCtx->ProducedCount, pCtx->Buffer);
++
++        // Signal consumer
++        CondVariableSignal(&pCtx->ConsumerSignal, &pCtx->Lock);
++
++        MutexRelease(&pCtx->Lock);
++
++        // Small delay
++        for (volatile int j = 0; j < 1000000; ++j);
++    }
++
++    return STATUS_SUCCESS;
++}
++
++static
++STATUS
++(CDECL MS_ABI _ConsumerThread)(
++    IN_OPT      PVOID       Context
++    )
++{
++    PCONDVAR_TEST_CONTEXT pCtx = (PCONDVAR_TEST_CONTEXT)Context;
++    DWORD itemCount = 5;
++
++    for (DWORD i = 0; i < itemCount; ++i)
++    {
++        MutexAcquire(&pCtx->Lock);
++
++        // Wait while buffer is empty (no data available)
++        while (!pCtx->DataAvailable)
++        {
++            printf("Consumer waiting for data...\n");
++            CondVariableWait(&pCtx->ConsumerSignal, &pCtx->Lock);
++        }
++
++        // Consume item
++        pCtx->ConsumedCount++;
++        printf("Consumer consumed item #%d (value: 0x%llX)\n", pCtx->ConsumedCount, pCtx->Buffer);
++        pCtx->DataAvailable = FALSE;
++
++        // Signal producer
++        CondVariableSignal(&pCtx->ProducerSignal, &pCtx->Lock);
++
++        MutexRelease(&pCtx->Lock);
++
++        // Small delay
++        for (volatile int j = 0; j < 1000000; ++j);
++    }
++
++    return STATUS_SUCCESS;
++}
++
++void
++(CDECL CmdTestCondVar)(
++    IN          QWORD       NumberOfParameters
++    )
++{
++    PTHREAD pProducer;
++    PTHREAD pConsumer;
++    STATUS status;
++    STATUS exitStatus1;
++    STATUS exitStatus2;
++
++    ASSERT(NumberOfParameters == 0);
++
++    printf("Starting Conditional Variable Test (Producer-Consumer Pattern)...\n");
++
++    // Initialize test context
++    MutexInit(&g_TestContext.Lock, FALSE);
++    MutexSetName(&g_TestContext.Lock, "CondVarTestLock");
++
++    CondVariableInit(&g_TestContext.ProducerSignal);
++    CondVariableInit(&g_TestContext.ConsumerSignal);
++    g_TestContext.Buffer = 0;
++    g_TestContext.DataAvailable = FALSE;
++    g_TestContext.ProducedCount = 0;
++    g_TestContext.ConsumedCount = 0;
++
++    printf("Creating producer thread...\n");
++    status = ThreadCreate(
++        "CondVarProducer",
++        ThreadPriorityDefault,
++        _ProducerThread,
++        &g_TestContext,
++        &pProducer
++    );
++    if (!SUCCEEDED(status))
++    {
++        printf("Failed to create producer thread: 0x%x\n", status);
++        return;
++    }
++
++    printf("Creating consumer thread...\n");
++    status = ThreadCreate(
++        "CondVarConsumer",
++        ThreadPriorityDefault,
++        _ConsumerThread,
++        &g_TestContext,
++        &pConsumer
++    );
++    if (!SUCCEEDED(status))
++    {
++        printf("Failed to create consumer thread: 0x%x\n", status);
++        return;
++    }
++
++    printf("Waiting for producer thread...\n");
++    ThreadWaitForTermination(pProducer, &exitStatus1);
++    printf("Producer thread completed\n");
++    ThreadCloseHandle(pProducer);
++
++    printf("Waiting for consumer thread...\n");
++    ThreadWaitForTermination(pConsumer, &exitStatus2);
++    printf("Consumer thread completed\n");
++    ThreadCloseHandle(pConsumer);
++
++    printf("\nConditional Variable Test Complete!\n");
++    printf("Total Produced: %d\n", g_TestContext.ProducedCount);
++    printf("Total Consumed: %d\n", g_TestContext.ConsumedCount);
++}
+diff --git a/HAL/HAL9000/src/executive/condvar.c b/HAL/HAL9000/src/executive/condvar.c
+new file mode 100644
+index 0000000..4567890
+--- /dev/null
++++ b/HAL/HAL9000/src/executive/condvar.c
+@@ -0,0 +1,93 @@
++#include "HAL9000.h"
++#include "condvar.h"
++#include "mutex.h"
++#include "thread_internal.h"
++#include "cal_annotate.h"
++
++_No_competing_thread_
++void
++CondVariableInit(
++    OUT     PCONDITIONAL_VARIABLE   CondVariable
++    )
++{
++    InitializeListHead(&CondVariable->WaiterList);
++}
++
++void
++CondVariableWait(
++    INOUT   PCONDITIONAL_VARIABLE   CondVariable,
++    INOUT   struct _MUTEX*          Lock
++    )
++{
++    PTHREAD pCurrentThread;
++    INTR_STATE oldState;
++
++    pCurrentThread = GetCurrentThread();
++    ASSERT(NULL != pCurrentThread);
++
++    // Disable interrupts before manipulating thread state
++    oldState = CpuIntrDisable();
++
++    // Add current thread to the waiter list
++    InsertTailList(&CondVariable->WaiterList, &pCurrentThread->ReadyList);
++
++    // Acquire the thread's block lock
++    ThreadTakeBlockLock();
++
++    // Release the external mutex
++    MutexRelease(Lock);
++
++    // Block the thread (this releases BlockLock and handles interrupt state)
++    ThreadBlock();
++
++    // When we wake up, reacquire the lock
++    MutexAcquire(Lock);
++
++    // Restore interrupt state
++    CpuIntrSetState(oldState);
++}
++
++void
++CondVariableSignal(
++    INOUT   PCONDITIONAL_VARIABLE   CondVariable,
++    INOUT   struct _MUTEX*          Lock
++    )
++{
++    PTHREAD pThread;
++
++    ASSERT(NULL != CondVariable);
++    ASSERT(NULL != Lock);
++
++    // If there are waiters, wake up one
++    if (!IsListEmpty(&CondVariable->WaiterList))
++    {
++        pThread = CONTAINING_RECORD(RemoveHeadList(&CondVariable->WaiterList), THREAD, ReadyList);
++        ASSERT(NULL != pThread);
++
++        // Unblock the thread
++        ThreadUnblock(pThread);
++    }
++}
++
++void
++CondVariableBroadcast(
++    INOUT   PCONDITIONAL_VARIABLE   CondVariable,
++    INOUT   struct _MUTEX*          Lock
++    )
++{
++    PTHREAD pThread;
++    PLIST_ENTRY pEntry;
++
++    ASSERT(NULL != CondVariable);
++    ASSERT(NULL != Lock);
++
++    // Wake up all waiters
++    while (!IsListEmpty(&CondVariable->WaiterList))
++    {
++        pEntry = RemoveHeadList(&CondVariable->WaiterList);
++        pThread = CONTAINING_RECORD(pEntry, THREAD, ReadyList);
++        ASSERT(NULL != pThread);
++
++        // Unblock the thread
++        ThreadUnblock(pThread);
++    }
++}
+diff --git a/HAL/HAL9000/src/apps/cmd_interpreter.c b/HAL/HAL9000/src/apps/cmd_interpreter.c
+index old..new 100644
+--- a/HAL/HAL9000/src/apps/cmd_interpreter.c
++++ b/HAL/HAL9000/src/apps/cmd_interpreter.c
+@@ -13,6 +13,7 @@
+ #include "cmd_sys_helper.h"
+ #include "cmd_net_helper.h"
+ #include "cmd_mutex_helper.h"
++#include "cmd_condvar_helper.h"
+ #include "cmd_basic.h"
+ #include "boot_module.h"
+ #include "cal_annotate.h"
+@@ -78,6 +79,7 @@
+ 
+     { "threads", "Displays all threads", (PFUNC_GenericCommand) CmdListThreads, 0, 0},
+     { "threadinfo", "Displays thread statistics (total, ready, blocked)", (PFUNC_GenericCommand) CmdThreadInfo, 0, 0},
+     { "displaymutex", "Displays all mutexes and waiting threads", (PFUNC_GenericCommand) CmdDisplayMutex, 0, 0},
++    { "testcondvars", "Tests conditional variables with producer-consumer pattern", (PFUNC_GenericCommand) CmdTestCondVar, 0, 0},
+     { "run", "$TEST [$NO_OF_THREADS]\n\tRuns the $TEST specified"
+              "\n\t$NO_OF_THREADS the number of threads for running the test,"
+              "if the number is not specified then it will run on 2 * NumberOfProcessors",
