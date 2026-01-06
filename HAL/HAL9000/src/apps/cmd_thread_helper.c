@@ -9,6 +9,9 @@
 #include "display.h"
 #include "test_thread.h"
 #include "isr.h"
+
+// External thread count from thread.c
+extern volatile int32_t gThreadCount;
 #include "iomu.h"
 #include "dmp_cpu.h"
 #include "strutils.h"
@@ -20,7 +23,9 @@
 #include "cal_assembly.h"
 #include "cal_seh.h"
 
-
+// External thread state counters from thread.c
+extern volatile int32_t gReadyThreadCount;
+extern volatile int32_t gBlockedThreadCount;
 WARNING_PUSH
 
 // warning C4212: nonstandard extension used: function declaration used ellipsis
@@ -144,6 +149,53 @@ void
 
     status = ThreadExecuteForEachThreadEntry(_CmdThreadPrint, NULL );
     ASSERT( SUCCEEDED(status));
+}
+
+static
+FUNC_ListFunction _CmdCountThreadStates;
+
+static
+STATUS
+(CDECL _CmdCountThreadStates)(
+    IN      PLIST_ENTRY     ListEntry,
+    IN_OPT  PVOID           FunctionContext
+    )
+{
+    PTHREAD pThread;
+    DWORD* pCounts = (DWORD*)FunctionContext;
+    
+    ASSERT(NULL != ListEntry);
+    ASSERT(NULL != FunctionContext);
+    
+    pThread = CONTAINING_RECORD(ListEntry, THREAD, AllList);
+    
+    if (pThread->State == ThreadStateReady) {
+        pCounts[0]++;
+    } else if (pThread->State == ThreadStateBlocked) {
+        pCounts[1]++;
+    }
+    
+    return STATUS_SUCCESS;
+}
+
+void
+(CDECL CmdThreadInfo)(
+    IN          QWORD       NumberOfParameters
+    )
+{
+    DWORD counts[2] = {0, 0};
+    STATUS status;
+    
+    ASSERT(NumberOfParameters == 0);
+    
+    // Count threads in each state by iterating through all threads
+    // counts[0] = ready, counts[1] = blocked
+    status = ThreadExecuteForEachThreadEntry(_CmdCountThreadStates, counts);
+    ASSERT(SUCCEEDED(status));
+    
+    printf("Total threads: %d\n", gThreadCount);
+    printf("Ready threads: %d\n", counts[0]);
+    printf("Blocked threads: %d\n", counts[1]);
 }
 
 void

@@ -1,0 +1,157 @@
+diff --git a/HAL/HAL9000/headers/apps/cmd_thread_helper.h b/HAL/HAL9000/headers/apps/cmd_thread_helper.h
+index 069c08d..68fe695 100644
+--- a/HAL/HAL9000/headers/apps/cmd_thread_helper.h
++++ b/HAL/HAL9000/headers/apps/cmd_thread_helper.h
+@@ -12,6 +12,11 @@ void
+     IN          QWORD       NumberOfParameters
+     );
+ 
++void
++(CDECL CmdThreadInfo)(
++    IN          QWORD       NumberOfParameters
++    );
++
+ void
+ (CDECL CmdYield)(
+     IN          QWORD       NumberOfParameters
+diff --git a/HAL/HAL9000/src/apps/cmd_interpreter.c b/HAL/HAL9000/src/apps/cmd_interpreter.c
+index 8c10ce4..4105c96 100644
+--- a/HAL/HAL9000/src/apps/cmd_interpreter.c
++++ b/HAL/HAL9000/src/apps/cmd_interpreter.c
+@@ -74,6 +74,7 @@ static const COMMAND_DEFINITION COMMANDS[] =
+                 "\n\t$TIMES - number of times to wait for timer, valid only if periodic", (PFUNC_GenericCommand) CmdTestTimer, 1, 3},
+ 
+     { "threads", "Displays all threads", (PFUNC_GenericCommand) CmdListThreads, 0, 0},
++    { "threadinfo", "Displays thread statistics (total, ready, blocked)", (PFUNC_GenericCommand) CmdThreadInfo, 0, 0},
+     { "run", "$TEST [$NO_OF_THREADS]\n\tRuns the $TEST specified"
+              "\n\t$NO_OF_THREADS the number of threads for running the test,"
+              "if the number is not specified then it will run on 2 * NumberOfProcessors",
+diff --git a/HAL/HAL9000/src/apps/cmd_thread_helper.c b/HAL/HAL9000/src/apps/cmd_thread_helper.c
+index 92e4483..2d1ab7f 100644
+--- a/HAL/HAL9000/src/apps/cmd_thread_helper.c
++++ b/HAL/HAL9000/src/apps/cmd_thread_helper.c
+@@ -9,6 +9,9 @@
+ #include "display.h"
+ #include "test_thread.h"
+ #include "isr.h"
++
++// External thread count from thread.c
++extern volatile int32_t gThreadCount;
+ #include "iomu.h"
+ #include "dmp_cpu.h"
+ #include "strutils.h"
+@@ -20,7 +23,9 @@
+ #include "cal_assembly.h"
+ #include "cal_seh.h"
+ 
+-
++// External thread state counters from thread.c
++extern volatile int32_t gReadyThreadCount;
++extern volatile int32_t gBlockedThreadCount;
+ WARNING_PUSH
+ 
+ // warning C4212: nonstandard extension used: function declaration used ellipsis
+@@ -146,6 +151,53 @@ void
+     ASSERT( SUCCEEDED(status));
+ }
+ 
++static
++FUNC_ListFunction _CmdCountThreadStates;
++
++static
++STATUS
++(CDECL _CmdCountThreadStates)(
++    IN      PLIST_ENTRY     ListEntry,
++    IN_OPT  PVOID           FunctionContext
++    )
++{
++    PTHREAD pThread;
++    DWORD* pCounts = (DWORD*)FunctionContext;
++    
++    ASSERT(NULL != ListEntry);
++    ASSERT(NULL != FunctionContext);
++    
++    pThread = CONTAINING_RECORD(ListEntry, THREAD, AllList);
++    
++    if (pThread->State == ThreadStateReady) {
++        pCounts[0]++;
++    } else if (pThread->State == ThreadStateBlocked) {
++        pCounts[1]++;
++    }
++    
++    return STATUS_SUCCESS;
++}
++
++void
++(CDECL CmdThreadInfo)(
++    IN          QWORD       NumberOfParameters
++    )
++{
++    DWORD counts[2] = {0, 0};
++    STATUS status;
++    
++    ASSERT(NumberOfParameters == 0);
++    
++    // Count threads in each state by iterating through all threads
++    // counts[0] = ready, counts[1] = blocked
++    status = ThreadExecuteForEachThreadEntry(_CmdCountThreadStates, counts);
++    ASSERT(SUCCEEDED(status));
++    
++    printf("Total threads: %d\n", gThreadCount);
++    printf("Ready threads: %d\n", counts[0]);
++    printf("Blocked threads: %d\n", counts[1]);
++}
++
+ void
+ (CDECL CmdYield)(
+     IN          QWORD       NumberOfParameters
+diff --git a/HAL/HAL9000/src/executive/thread.c b/HAL/HAL9000/src/executive/thread.c
+index 4c896b7..787c7f7 100644
+--- a/HAL/HAL9000/src/executive/thread.c
++++ b/HAL/HAL9000/src/executive/thread.c
+@@ -52,6 +52,9 @@ typedef struct _THREAD_SYSTEM_DATA
+ // DO NOT CHANGE THE NAME OF THIS VARIABLE
+ static THREAD_SYSTEM_DATA m_threadSystemData;
+ 
++// Thread counter - total number of existing threads
++volatile int32_t gThreadCount = 0;
++
+ 
+ 
+ ALWAYS_INLINE
+@@ -227,6 +230,7 @@ ThreadSystemInitMainForCurrentCPU(
+     return status;
+ }
+ void ThreadYield(void)
++  
+ {
+     INTR_STATE dummyState;
+     INTR_STATE oldState;
+@@ -235,7 +239,6 @@ void ThreadYield(void)
+     BOOLEAN bForcedYield;
+ 
+     ASSERT(NULL != pThread);
+-
+     oldState = CpuIntrDisable();
+     pCpu = GetCurrentPcpu();
+     ASSERT(NULL != pCpu);
+@@ -844,6 +847,9 @@ _ThreadInit(
+         pThread->State = ThreadStateBlocked;
+         pThread->Priority = Priority;
+ 
++        // Increment total thread count
++        (void)AtomicIncrement32(&gThreadCount);
++
+         LockInit(&pThread->BlockLock);
+         LockSetName(&pThread->BlockLock, "ThrBlock");
+ 
+@@ -1244,6 +1250,9 @@ _ThreadDestroy(
+     RemoveEntryList(&pThread->AllList);
+     LockRelease(&m_threadSystemData.AllThreadsLock, oldState);
+ 
++    // Decrement total thread count
++    (void)AtomicDecrement32(&gThreadCount);
++
+     // This must be done before removing the thread from the process list, else
+     // this may be the last thread and the process VAS will be freed by the time
+     // ProcessRemoveThreadFromList - this function also dereferences the process

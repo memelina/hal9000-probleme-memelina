@@ -52,6 +52,9 @@ typedef struct _THREAD_SYSTEM_DATA
 // DO NOT CHANGE THE NAME OF THIS VARIABLE
 static THREAD_SYSTEM_DATA m_threadSystemData;
 
+// Thread counter - total number of existing threads
+volatile int32_t gThreadCount = 0;
+
 
 
 ALWAYS_INLINE
@@ -227,6 +230,7 @@ ThreadSystemInitMainForCurrentCPU(
     return status;
 }
 void ThreadYield(void)
+  
 {
     INTR_STATE dummyState;
     INTR_STATE oldState;
@@ -235,7 +239,6 @@ void ThreadYield(void)
     BOOLEAN bForcedYield;
 
     ASSERT(NULL != pThread);
-
     oldState = CpuIntrDisable();
     pCpu = GetCurrentPcpu();
     ASSERT(NULL != pCpu);
@@ -844,6 +847,9 @@ _ThreadInit(
         pThread->State = ThreadStateBlocked;
         pThread->Priority = Priority;
 
+        // Increment total thread count
+        (void)AtomicIncrement32(&gThreadCount);
+
         LockInit(&pThread->BlockLock);
         LockSetName(&pThread->BlockLock, "ThrBlock");
 
@@ -1243,6 +1249,9 @@ _ThreadDestroy(
     LockAcquire(&m_threadSystemData.AllThreadsLock, &oldState);
     RemoveEntryList(&pThread->AllList);
     LockRelease(&m_threadSystemData.AllThreadsLock, oldState);
+
+    // Decrement total thread count
+    (void)AtomicDecrement32(&gThreadCount);
 
     // This must be done before removing the thread from the process list, else
     // this may be the last thread and the process VAS will be freed by the time

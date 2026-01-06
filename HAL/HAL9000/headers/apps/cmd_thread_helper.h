@@ -13,6 +13,11 @@ void
     );
 
 void
+(CDECL CmdThreadInfo)(
+    IN          QWORD       NumberOfParameters
+    );
+
+void
 (CDECL CmdYield)(
     IN          QWORD       NumberOfParameters
     );
