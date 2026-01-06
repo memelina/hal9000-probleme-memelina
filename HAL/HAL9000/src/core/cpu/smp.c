@@ -890,3 +890,37 @@ BOOLEAN
 
     return SUCCEEDED(status);
 }
+static
+STATUS
+CDECL
+_SmpHangAllCpusHandler(
+    IN_OPT      PVOID   Context
+    )
+{
+    UNREFERENCED_PARAMETER(Context);
+    
+    LOGP("Hello there!\n");
+    while(TRUE);
+    
+    return STATUS_SUCCESS;
+}
+
+void
+SmpHangAllCpus(
+    void
+    )
+{
+    STATUS status;
+
+    // Send IPI to all other CPUs to execute the handler
+    status = SmpSendGenericIpi(
+        _SmpHangAllCpusHandler,
+        NULL,
+        NULL,
+        NULL,
+        TRUE
+    );
+
+    // Now execute the handler on the current (BSP) CPU
+    _SmpHangAllCpusHandler(NULL);
+}

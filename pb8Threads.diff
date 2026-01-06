@@ -1,0 +1,75 @@
+diff --git a/HAL/HAL9000/headers/core/cpu/smp.h b/HAL/HAL9000/headers/core/cpu/smp.h
+index 1fd81f4..ad5ef1b 100644
+--- a/HAL/HAL9000/headers/core/cpu/smp.h
++++ b/HAL/HAL9000/headers/core/cpu/smp.h
+@@ -139,5 +139,10 @@ SmpGetNumberOfActiveCpus(
+ 
+ void
+ SmpNotifyCpuWakeup(
++    void
++    );
++
++void
++SmpHangAllCpus(
+     void
+     );
+\ No newline at end of file
+diff --git a/HAL/HAL9000/src/core/cpu/smp.c b/HAL/HAL9000/src/core/cpu/smp.c
+index 072b59e..e4f5ce8 100644
+--- a/HAL/HAL9000/src/core/cpu/smp.c
++++ b/HAL/HAL9000/src/core/cpu/smp.c
+@@ -889,4 +889,38 @@ BOOLEAN
+     }
+ 
+     return SUCCEEDED(status);
+-}
+\ No newline at end of file
++}
++static
++STATUS
++CDECL
++_SmpHangAllCpusHandler(
++    IN_OPT      PVOID   Context
++    )
++{
++    UNREFERENCED_PARAMETER(Context);
++    
++    LOGP("Hello there!\n");
++    while(TRUE);
++    
++    return STATUS_SUCCESS;
++}
++
++void
++SmpHangAllCpus(
++    void
++    )
++{
++    STATUS status;
++
++    // Send IPI to all other CPUs to execute the handler
++    status = SmpSendGenericIpi(
++        _SmpHangAllCpusHandler,
++        NULL,
++        NULL,
++        NULL,
++        TRUE
++    );
++
++    // Now execute the handler on the current (BSP) CPU
++    _SmpHangAllCpusHandler(NULL);
++}
+diff --git a/HAL/HAL9000/src/core/system.c b/HAL/HAL9000/src/core/system.c
+index 23d2724..07b40e3 100644
+--- a/HAL/HAL9000/src/core/system.c
++++ b/HAL/HAL9000/src/core/system.c
+@@ -322,6 +322,9 @@ MSVC_WARNING_SUPPRESS(28039)
+     SmpWakeupAps();
+     LOGL("SmpWakeupAps completed\n");
+ 
++    // Hang all CPUs (Problem 8)
++    SmpHangAllCpus();
++
+     // finish IOMU initialization
+     status = IomuInitSystemAfterApWakeup();
+     if (!SUCCEEDED(status))

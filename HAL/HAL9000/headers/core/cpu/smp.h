@@ -141,3 +141,8 @@ void
 SmpNotifyCpuWakeup(
     void
     );
+
+void
+SmpHangAllCpus(
+    void
+    );
