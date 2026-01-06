@@ -93,6 +93,15 @@ typedef struct _THREAD
 
     struct _PROCESS*        Process;
 
+    // Parent thread
+    struct _THREAD*         Parent;
+
+    // List of children threads (head of list)
+    LIST_ENTRY              ChildrenList;
+
+    // List entry for this thread in its parent's children list
+    LIST_ENTRY              SiblingList;
+
     // Counts how many times the thread has yielded the processor
     QWORD                   TimesYielded;
 } THREAD, *PTHREAD;

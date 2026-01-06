@@ -1,3 +1,5 @@
+
+
 #include "HAL9000.h"
 #include "thread_internal.h"
 #include "synch.h"
@@ -16,6 +18,7 @@
 #include "cal_seh.h"
 
 #include "data_type.h"
+#include "print.h"
 #define TID_DECREMENT               1
 
 #define THREAD_TIME_SLICE           1
@@ -43,6 +46,7 @@ typedef struct _THREAD_SYSTEM_DATA
 
     _Guarded_by_(ReadyThreadsLock)
     LIST_ENTRY          ReadyThreadsList;
+
 } THREAD_SYSTEM_DATA, *PTHREAD_SYSTEM_DATA;
 
 // DO NOT CHANGE THE NAME OF THIS VARIABLE
@@ -222,7 +226,45 @@ ThreadSystemInitMainForCurrentCPU(
 
     return status;
 }
+void ThreadYield(void)
+{
+    INTR_STATE dummyState;
+    INTR_STATE oldState;
+    PTHREAD pThread = GetCurrentThread();
+    PPCPU pCpu;
+    BOOLEAN bForcedYield;
 
+    ASSERT(NULL != pThread);
+
+    oldState = CpuIntrDisable();
+    pCpu = GetCurrentPcpu();
+    ASSERT(NULL != pCpu);
+
+    bForcedYield = pCpu->ThreadData.YieldOnInterruptReturn;
+    pCpu->ThreadData.YieldOnInterruptReturn = FALSE;
+
+    if (THREAD_FLAG_FORCE_TERMINATE_PENDING == AtomicAnd32(&pThread->Flags, MAX_DWORD))
+    {
+        _ThreadForcedExit();
+        NOT_REACHED;
+    }
+
+    LockAcquire(&m_threadSystemData.ReadyThreadsLock, &dummyState);
+    if (pThread != pCpu->ThreadData.IdleThread)
+    {
+        InsertTailList(&m_threadSystemData.ReadyThreadsList, &pThread->ReadyList);
+    }
+    if (!bForcedYield)
+    {
+        pThread->TickCountEarly++;
+    }
+    pThread->TimesYielded++;
+    pThread->State = ThreadStateReady;
+    _ThreadSchedule();
+    ASSERT(!LockIsOwner(&m_threadSystemData.ReadyThreadsLock));
+    LOG_TRACE_THREAD("Returned from _ThreadSchedule\n");
+    CpuIntrSetState(oldState);
+}
 STATUS
 ThreadSystemInitIdleForCurrentCPU(
     void
@@ -355,11 +397,21 @@ ThreadCreateEx(
 
     ASSERT(NULL != pCpu);
 
+
     status = _ThreadInit(Name, Priority, &pThread, TRUE);
     if (!SUCCEEDED(status))
     {
         LOG_FUNC_ERROR("_ThreadInit", status);
         return status;
+    }
+
+    // Set up parent/children relationship
+    PTHREAD pParent = GetCurrentThread();
+    pThread->Parent = pParent;
+    InitializeListHead(&pThread->ChildrenList);
+    InitializeListHead(&pThread->SiblingList);
+    if (pParent) {
+        InsertTailList(&pParent->ChildrenList, &pThread->SiblingList);
     }
 
     ProcessInsertThreadInList(Process, pThread);
@@ -480,52 +532,6 @@ ThreadTick(
     }
 }
 
-void
-ThreadYield(
-    void
-    )
-{
-    INTR_STATE dummyState;
-    INTR_STATE oldState;
-    PTHREAD pThread = GetCurrentThread();
-    PPCPU pCpu;
-    BOOLEAN bForcedYield;
-
-    ASSERT( NULL != pThread);
-
-    oldState = CpuIntrDisable();
-
-    pCpu = GetCurrentPcpu();
-
-    ASSERT( NULL != pCpu );
-
-    bForcedYield = pCpu->ThreadData.YieldOnInterruptReturn;
-    pCpu->ThreadData.YieldOnInterruptReturn = FALSE;
-
-    if (THREAD_FLAG_FORCE_TERMINATE_PENDING == AtomicAnd32(&pThread->Flags, MAX_DWORD))
-    {
-        _ThreadForcedExit();
-        NOT_REACHED;
-    }
-
-    LockAcquire(&m_threadSystemData.ReadyThreadsLock, &dummyState);
-    if (pThread != pCpu->ThreadData.IdleThread)
-    {
-        InsertTailList(&m_threadSystemData.ReadyThreadsList, &pThread->ReadyList);
-    }
-    if (!bForcedYield)
-    {
-        pThread->TickCountEarly++;
-    }
-    // Increment TimesYielded every time the thread yields
-    pThread->TimesYielded++;
-    pThread->State = ThreadStateReady;
-    _ThreadSchedule();
-    ASSERT( !LockIsOwner(&m_threadSystemData.ReadyThreadsLock));
-    LOG_TRACE_THREAD("Returned from _ThreadSchedule\n");
-
-    CpuIntrSetState(oldState);
-}
 
 void
 ThreadBlock(
@@ -596,7 +602,7 @@ ThreadExit(
     pThread->State = ThreadStateDying;
     pThread->ExitStatus = ExitStatus;
     // Print the number of times the thread yielded
-    LOG_INFO("Thread [tid = 0x%X] yielded %u times", pThread->Id, (unsigned)pThread->TimesYielded);
+    LOG("Thread [tid = 0x%X] yielded %u times\n", pThread->Id, (unsigned)pThread->TimesYielded);
     ExEventSignal(&pThread->TerminationEvt);
 
     ProcessNotifyThreadTermination(pThread);
@@ -794,7 +800,12 @@ _ThreadInit(
             __leave;
         }
 
+
         pThread->Self = pThread;
+        // Initialize parent/children fields
+        pThread->Parent = NULL;
+        InitializeListHead(&pThread->ChildrenList);
+        InitializeListHead(&pThread->SiblingList);
 
         status = ExEventInit(&pThread->TerminationEvt, ExEventTypeNotification, FALSE);
         if (!SUCCEEDED(status))
@@ -1262,6 +1273,18 @@ _ThreadDestroy(
         pThread->Stack = NULL;
     }
 
+    // Remove from parent's children list if present
+    if (pThread->Parent) {
+        RemoveEntryList(&pThread->SiblingList);
+        pThread->Parent = NULL;
+    }
+    // Remove all children (set their parent to NULL and unlink)
+    while (!IsListEmpty(&pThread->ChildrenList)) {
+        PLIST_ENTRY entry = RemoveHeadList(&pThread->ChildrenList);
+        PTHREAD child = CONTAINING_RECORD(entry, THREAD, SiblingList);
+        child->Parent = NULL;
+        InitializeListHead(&child->SiblingList);
+    }
     ExFreePoolWithTag(pThread, HEAP_THREAD_TAG);
 }
 

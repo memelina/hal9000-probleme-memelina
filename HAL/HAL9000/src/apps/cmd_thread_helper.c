@@ -703,6 +703,19 @@ STATUS
     LOG("%9U%c", pThread->TickCountEarly, '|');
     LOG("%9U%c", pThread->TickCountCompleted + pThread->TickCountEarly, '|');
     LOG("%9x%c", pThread->Process->Id, '|');
+    // Print parent TID
+    if (pThread->Parent) {
+        LOG(" Parent: 0x%X |", pThread->Parent->Id);
+    } else {
+        LOG(" Parent: None |", 0);
+    }
+    // Print children TIDs
+    LOG(" Children: ");
+    PLIST_ENTRY pEntry;
+    for (pEntry = pThread->ChildrenList.Flink; pEntry != &pThread->ChildrenList; pEntry = pEntry->Flink) {
+        PTHREAD pChild = CONTAINING_RECORD(pEntry, THREAD, SiblingList);
+        LOG("0x%X ", pChild->Id);
+    }
     LOG("\n");
 
     return STATUS_SUCCESS;
