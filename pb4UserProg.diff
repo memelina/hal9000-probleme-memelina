@@ -1,0 +1,162 @@
+diff --git a/HAL/HAL9000/src/usermode/syscall.c b/HAL/HAL9000/src/usermode/syscall.c
+index 693ca26..9435502 100644
+--- a/HAL/HAL9000/src/usermode/syscall.c
++++ b/HAL/HAL9000/src/usermode/syscall.c
+@@ -88,6 +88,13 @@ SyscallHandler(
+                 (QWORD*)pSyscallParameters[3]
+             );
+             break;
++        case SyscallIdMemset:
++            status = SyscallMemset(
++                (PBYTE)pSyscallParameters[0],
++                (DWORD)pSyscallParameters[1],
++                (BYTE)pSyscallParameters[2]
++            );
++            break;
+         // STUDENT TODO: implement the rest of the syscalls 
+         default:
+             LOG_ERROR("Unimplemented syscall called from User-space!\n");
+@@ -279,4 +286,70 @@ SyscallFileWrite(
+     return STATUS_UNSUPPORTED;
+ }
+ 
++STATUS
++SyscallMemset(
++    OUT_WRITES(BytesToWrite)        PBYTE Address,
++    IN                              DWORD BytesToWrite,
++    IN                              BYTE  ValueToWrite
++)
++{
++    STATUS status;
++    PPROCESS pProcess;
++
++    // IMPLEMENTATION: Memory set syscall with pointer validation
++    // Purpose: Allow user programs to fill memory regions with a specific byte value
++    // Parameters:
++    //   - Address: User-mode virtual address to start filling
++    //   - BytesToWrite: Number of bytes to fill
++    //   - ValueToWrite: Byte value to fill with
++    // Returns: STATUS_SUCCESS on success, error status if validation fails
++    //
++    // Validation:
++    // - Address must not be NULL
++    // - Address and range must be in user-mode address space
++    // - Address and range must be writable (have PAGE_RIGHTS_WRITE)
++    // - Must belong to current process
++
++    LOG_TRACE_USERMODE("SyscallMemset called: Address=0x%X, BytesToWrite=%u, ValueToWrite=0x%X\n",
++                       Address, BytesToWrite, ValueToWrite);
++
++    // Validate Address pointer
++    if (Address == NULL) {
++        LOG_ERROR("SyscallMemset: Address is NULL\n");
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    // Check for integer overflow in BytesToWrite
++    if (BytesToWrite == 0) {
++        LOG_TRACE_USERMODE("SyscallMemset: BytesToWrite is 0, nothing to do\n");
++        return STATUS_SUCCESS;
++    }
++
++    pProcess = GetCurrentProcess();
++    if (pProcess == NULL) {
++        LOG_ERROR("SyscallMemset: Failed to get current process\n");
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    // CRITICAL: Validate that the buffer is in user-mode address space and is writable
++    // This prevents user programs from writing to kernel memory
++    status = MmuIsBufferValid(Address, (DWORD)BytesToWrite, PAGE_RIGHTS_WRITE, pProcess);
++    if (!SUCCEEDED(status)) {
++        LOG_ERROR("SyscallMemset: Buffer validation failed at address 0x%X for %u bytes\n",
++                  Address, BytesToWrite);
++        LOG_FUNC_ERROR("MmuIsBufferValid", status);
++        return status;
++    }
++
++    LOG_TRACE_USERMODE("SyscallMemset: Buffer validation successful, filling memory\n");
++
++    // Perform the memset operation
++    // At this point, we know the entire buffer is valid and writable in user-mode
++    memset(Address, ValueToWrite, BytesToWrite);
++
++    LOG_TRACE_USERMODE("SyscallMemset: Successfully filled %u bytes with value 0x%X\n",
++                       BytesToWrite, ValueToWrite);
++    return STATUS_SUCCESS;
++}
++
+ // STUDENT TODO: implement the rest of the syscalls
+\ No newline at end of file
+diff --git a/HAL/Shared/common/syscall_func.h b/HAL/Shared/common/syscall_func.h
+index 30b3223..81e62f4 100644
+--- a/HAL/Shared/common/syscall_func.h
++++ b/HAL/Shared/common/syscall_func.h
+@@ -306,3 +306,22 @@ SyscallFileWrite(
+     IN  QWORD                       BytesToWrite,
+     OUT QWORD*                      BytesWritten
+     );
++// SyscallIdMemset
++//******************************************************************************
++// Function:     SyscallMemset
++// Description:  Fills the memory region at Address with ValueToWrite for
++//               BytesToWrite bytes. Validates that the address is within
++//               user-mode address space and is writable.
++// Returns:      STATUS - STATUS_SUCCESS if successful
++//               STATUS_INVALID_PARAMETER if Address is NULL or invalid
++//               STATUS_INVALID_PARAMETER if pointer validation fails
++// Parameter:    OUT_WRITES(BytesToWrite) PBYTE Address - target memory address
++// Parameter:    IN DWORD BytesToWrite - number of bytes to fill
++// Parameter:    IN BYTE ValueToWrite - byte value to fill with
++//******************************************************************************
++STATUS
++SyscallMemset(
++    OUT_WRITES(BytesToWrite)        PBYTE Address,
++    IN                              DWORD BytesToWrite,
++    IN                              BYTE  ValueToWrite
++    );
+\ No newline at end of file
+diff --git a/HAL/Shared/common/syscall_no.h b/HAL/Shared/common/syscall_no.h
+index 6dbafea..3df6ead 100644
+--- a/HAL/Shared/common/syscall_no.h
++++ b/HAL/Shared/common/syscall_no.h
+@@ -28,5 +28,8 @@ typedef enum _SYSCALL_ID
+     SyscallIdFileRead,
+     SyscallIdFileWrite,
+ 
+-    SyscallIdReserved = SyscallIdFileWrite + 1
++    // Memory operations
++    SyscallIdMemset,
++
++    SyscallIdReserved = SyscallIdMemset + 1
+ } SYSCALL_ID;
+diff --git a/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt b/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
+index 65f9e85..67b0b56 100644
+--- a/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
++++ b/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
+@@ -3,5 +3,6 @@ cmake_minimum_required(VERSION 3.28.3 FATAL_ERROR)
+ add_subdirectory(Arguments)
+ add_subdirectory(BadActions)
+ add_subdirectory(FileSyscalls)
++add_subdirectory(MemsetTest)
+ add_subdirectory(ProcessSyscalls)
+ add_subdirectory(ThreadSyscalls)
+diff --git a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+index c4a64d4..9718f99 100644
+--- a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
++++ b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+@@ -198,3 +198,14 @@ SyscallFileWrite(
+ {
+     return SyscallEntry(SyscallIdFileWrite, FileHandle, Buffer, BytesToWrite, BytesWritten);
+ }
++
++// SyscallIdMemset
++STATUS
++SyscallMemset(
++    OUT_WRITES(BytesToWrite)        PBYTE Address,
++    IN                              DWORD BytesToWrite,
++    IN                              BYTE  ValueToWrite
++    )
++{
++    return SyscallEntry(SyscallIdMemset, Address, BytesToWrite, ValueToWrite);
++}

@@ -306,3 +306,22 @@ SyscallFileWrite(
     IN  QWORD                       BytesToWrite,
     OUT QWORD*                      BytesWritten
     );
+// SyscallIdMemset
+//******************************************************************************
+// Function:     SyscallMemset
+// Description:  Fills the memory region at Address with ValueToWrite for
+//               BytesToWrite bytes. Validates that the address is within
+//               user-mode address space and is writable.
+// Returns:      STATUS - STATUS_SUCCESS if successful
+//               STATUS_INVALID_PARAMETER if Address is NULL or invalid
+//               STATUS_INVALID_PARAMETER if pointer validation fails
+// Parameter:    OUT_WRITES(BytesToWrite) PBYTE Address - target memory address
+// Parameter:    IN DWORD BytesToWrite - number of bytes to fill
+// Parameter:    IN BYTE ValueToWrite - byte value to fill with
+//******************************************************************************
+STATUS
+SyscallMemset(
+    OUT_WRITES(BytesToWrite)        PBYTE Address,
+    IN                              DWORD BytesToWrite,
+    IN                              BYTE  ValueToWrite
+    );

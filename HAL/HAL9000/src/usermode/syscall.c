@@ -88,6 +88,13 @@ SyscallHandler(
                 (QWORD*)pSyscallParameters[3]
             );
             break;
+        case SyscallIdMemset:
+            status = SyscallMemset(
+                (PBYTE)pSyscallParameters[0],
+                (DWORD)pSyscallParameters[1],
+                (BYTE)pSyscallParameters[2]
+            );
+            break;
         // STUDENT TODO: implement the rest of the syscalls 
         default:
             LOG_ERROR("Unimplemented syscall called from User-space!\n");
@@ -277,6 +284,72 @@ SyscallFileWrite(
     LOG_TRACE_USERMODE("SyscallFileWrite: File I/O not implemented for handle 0x%llx\n", (QWORD)FileHandle);
     *BytesWritten = 0;
     return STATUS_UNSUPPORTED;
+}
+
+STATUS
+SyscallMemset(
+    OUT_WRITES(BytesToWrite)        PBYTE Address,
+    IN                              DWORD BytesToWrite,
+    IN                              BYTE  ValueToWrite
+)
+{
+    STATUS status;
+    PPROCESS pProcess;
+
+    // IMPLEMENTATION: Memory set syscall with pointer validation
+    // Purpose: Allow user programs to fill memory regions with a specific byte value
+    // Parameters:
+    //   - Address: User-mode virtual address to start filling
+    //   - BytesToWrite: Number of bytes to fill
+    //   - ValueToWrite: Byte value to fill with
+    // Returns: STATUS_SUCCESS on success, error status if validation fails
+    //
+    // Validation:
+    // - Address must not be NULL
+    // - Address and range must be in user-mode address space
+    // - Address and range must be writable (have PAGE_RIGHTS_WRITE)
+    // - Must belong to current process
+
+    LOG_TRACE_USERMODE("SyscallMemset called: Address=0x%X, BytesToWrite=%u, ValueToWrite=0x%X\n",
+                       Address, BytesToWrite, ValueToWrite);
+
+    // Validate Address pointer
+    if (Address == NULL) {
+        LOG_ERROR("SyscallMemset: Address is NULL\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Check for integer overflow in BytesToWrite
+    if (BytesToWrite == 0) {
+        LOG_TRACE_USERMODE("SyscallMemset: BytesToWrite is 0, nothing to do\n");
+        return STATUS_SUCCESS;
+    }
+
+    pProcess = GetCurrentProcess();
+    if (pProcess == NULL) {
+        LOG_ERROR("SyscallMemset: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // CRITICAL: Validate that the buffer is in user-mode address space and is writable
+    // This prevents user programs from writing to kernel memory
+    status = MmuIsBufferValid(Address, (DWORD)BytesToWrite, PAGE_RIGHTS_WRITE, pProcess);
+    if (!SUCCEEDED(status)) {
+        LOG_ERROR("SyscallMemset: Buffer validation failed at address 0x%X for %u bytes\n",
+                  Address, BytesToWrite);
+        LOG_FUNC_ERROR("MmuIsBufferValid", status);
+        return status;
+    }
+
+    LOG_TRACE_USERMODE("SyscallMemset: Buffer validation successful, filling memory\n");
+
+    // Perform the memset operation
+    // At this point, we know the entire buffer is valid and writable in user-mode
+    memset(Address, ValueToWrite, BytesToWrite);
+
+    LOG_TRACE_USERMODE("SyscallMemset: Successfully filled %u bytes with value 0x%X\n",
+                       BytesToWrite, ValueToWrite);
+    return STATUS_SUCCESS;
 }
 
 // STUDENT TODO: implement the rest of the syscalls

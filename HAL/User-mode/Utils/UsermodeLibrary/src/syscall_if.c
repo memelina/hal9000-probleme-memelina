@@ -198,3 +198,14 @@ SyscallFileWrite(
 {
     return SyscallEntry(SyscallIdFileWrite, FileHandle, Buffer, BytesToWrite, BytesWritten);
 }
+
+// SyscallIdMemset
+STATUS
+SyscallMemset(
+    OUT_WRITES(BytesToWrite)        PBYTE Address,
+    IN                              DWORD BytesToWrite,
+    IN                              BYTE  ValueToWrite
+    )
+{
+    return SyscallEntry(SyscallIdMemset, Address, BytesToWrite, ValueToWrite);
+}
