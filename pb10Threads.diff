@@ -350,19 +350,16 @@ index abcdefg..bcdefgh 100644
               "\n\t$NO_OF_THREADS the number of threads for running the test,"
               "if the number is not specified then it will run on 2 * NumberOfProcessors",
 
----
-PERFORMANCE ANALYSIS - Problem 10 vs Problem 9:
 
-## Key Differences:
 
-### Problem 9: Per-Thread Sum (Original)
+# Problem 9: Per-Thread Sum (Original)
 - Each thread accumulates sum locally in its context structure
 - Final aggregation happens after all threads complete
 - NO lock contention during file reading
 - Cache locality: Each thread's sum is in its own memory (GOOD)
 - Pattern: Local accumulation -> Sequential aggregation
 
-### Problem 10: Shared Sum with Atomics (New)
+#Problem 10: Shared Sum with Atomics (New)
 - Single shared variable updated by all threads using atomic operations
 - Each thread accumulates locally, then updates shared sum ONCE
 - Atomic operations (compare-and-swap, add-with-exchange)
@@ -372,7 +369,7 @@ PERFORMANCE ANALYSIS - Problem 10 vs Problem 9:
 
 ## Performance Expectations:
 
-### Which is Faster? Problem 9 (Per-Thread)
+# Which is Faster? Problem 9 (Per-Thread)
 **Reasoning:**
 1. **No Lock Contention**: Problem 9 has zero contention during file I/O
 2. **Cache Efficiency**: Each thread's local sum stays in its L1/L2 cache

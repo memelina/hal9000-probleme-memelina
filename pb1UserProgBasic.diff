@@ -1,0 +1,38 @@
+
+
+USERPROG BASIC EXERCISE - COMPLETED
+
+All required components for basic user program support have been implemented:
+
+1.  SyscallIdIdentifyVersion (SyscallValidateInterface)
+   - File: HAL/HAL9000/src/usermode/syscall.c 
+   - User wrapper: HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c 
+   - Function: Checks user-mode interface version against kernel version
+   - Returns: STATUS_SUCCESS on match, STATUS_INCOMPATIBLE_INTERFACE on mismatch
+
+2.  SyscallIdProcessExit (SyscallProcessExit)
+   - File: HAL/HAL9000/src/usermode/syscall.c 
+   - User wrapper: HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c 
+   - Function: Terminates current process with exit status
+   - Termination chain: Sets status → ProcessTerminate → Signals events → Cleanup
+
+3.  SyscallIdThreadExit (SyscallThreadExit)
+   - File: HAL/HAL9000/src/usermode/syscall.c 
+   - User wrapper: HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+   - Function: Terminates current thread with exit status
+   - Termination chain: ThreadExit → TerminationEvt → ProcessNotifyThreadTermination → Cleanup
+
+4.  User Stack Setup
+   - Main thread: HAL/HAL9000/src/executive/thread.c 
+     - Initializes stack with argc and argv parameters
+     - argc passed in RCX register (Process->NumberOfArguments)
+     - argv passed in RDX register (argument strings)
+     - Follows x64 Microsoft calling convention
+   
+   - Non-main threads: HAL/HAL9000/src/executive/thread.c 
+     - Simple offset: SHADOW_STACK_SIZE + sizeof(PVOID)
+     - No command-line arguments passed
+   
+   - Helper function: _ThreadSetupMainThreadUserStack 
+     - Reserves shadow stack space and return address slot
+     - Returns adjusted stack pointer for proper alignment
