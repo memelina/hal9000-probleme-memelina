@@ -1,0 +1,256 @@
+diff --git a/HAL/HAL9000/headers/executive/process_internal.h b/HAL/HAL9000/headers/executive/process_internal.h
+index 80d7e3d..1f98a10 100644
+--- a/HAL/HAL9000/headers/executive/process_internal.h
++++ b/HAL/HAL9000/headers/executive/process_internal.h
+@@ -61,6 +61,15 @@ typedef struct _PROCESS
+ 
+     // VaSpace used only for UM virtual memory allocations
+     struct _VMM_RESERVATION_SPACE*  VaSpace;
++
++    // Parent process pointer - NULL for system process
++    struct _PROCESS*                Parent;
++
++    // List of child processes created by this process
++    LIST_ENTRY                      ChildrenList;
++
++    // Sibling entry to link in parent's children list
++    LIST_ENTRY                      SiblingEntry;
+ } PROCESS, *PPROCESS;
+ 
+ //******************************************************************************
+diff --git a/HAL/HAL9000/src/executive/process.c b/HAL/HAL9000/src/executive/process.c
+index 14450d0..8ea3fe6 100644
+--- a/HAL/HAL9000/src/executive/process.c
++++ b/HAL/HAL9000/src/executive/process.c
+@@ -272,6 +272,20 @@ ProcessCreate(
+         }
+         LOG_TRACE_PROCESS("Successfully initialized process!\n");
+ 
++        // Set parent process and add this process to parent's children list
++        {
++            PPROCESS pParentProcess = GetCurrentProcess();
++            pProcess->Parent = pParentProcess;
++            _ProcessReference(pParentProcess);  // Increment ref count for parent
++
++            MutexAcquire(&m_processData.ProcessListLock);
++            InsertTailList(&pParentProcess->ChildrenList, &pProcess->SiblingEntry);
++            MutexRelease(&m_processData.ProcessListLock);
++
++            LOG_TRACE_PROCESS("Process parent set to %s (PID 0x%X)\n", 
++                              ProcessGetName(pParentProcess), pParentProcess->Id);
++        }
++
+         // This function must be called before MmuCreateAddressSpaceForProcess to be able to
+         // determine the address from which the VA allocations should start (so they'll not
+         // conflict with the PE image)
+@@ -400,6 +414,55 @@ ProcessTerminate(
+     pCurrentThread = GetCurrentThread();
+     bFoundCurThreadInProcess = FALSE;
+ 
++    // Reparent all orphaned children to the system process
++    {
++        PPROCESS pSystemProcess = ProcessRetrieveSystemProcess();
++        PLIST_ENTRY pEntry = NULL;
++        PLIST_ENTRY pNextEntry = NULL;
++
++        MutexAcquire(&m_processData.ProcessListLock);
++
++        pEntry = Process->ChildrenList.Flink;
++        while (pEntry != &Process->ChildrenList)
++        {
++            PPROCESS pChildProcess = CONTAINING_RECORD(pEntry, PROCESS, SiblingEntry);
++            pNextEntry = pEntry->Flink;
++
++            // Remove child from current parent's list
++            RemoveEntryList(&pChildProcess->SiblingEntry);
++            InitializeListHead(&pChildProcess->SiblingEntry);
++
++            // Set new parent to system process
++            if (pChildProcess->Parent != NULL)
++            {
++                _ProcessDereference(pChildProcess->Parent);  // Release ref to old parent
++            }
++            pChildProcess->Parent = pSystemProcess;
++            _ProcessReference(pSystemProcess);  // Add ref to system process
++
++            // Add to system process's children list
++            InsertTailList(&pSystemProcess->ChildrenList, &pChildProcess->SiblingEntry);
++
++            LOG_TRACE_PROCESS("Reparented process %s (PID 0x%X) to system process\n",
++                              ProcessGetName(pChildProcess), pChildProcess->Id);
++
++            pEntry = pNextEntry;
++        }
++
++        MutexRelease(&m_processData.ProcessListLock);
++
++        // Remove this process from its parent's list
++        if (Process->Parent != NULL)
++        {
++            MutexAcquire(&m_processData.ProcessListLock);
++            RemoveEntryList(&Process->SiblingEntry);
++            InitializeListHead(&Process->SiblingEntry);
++            _ProcessDereference(Process->Parent);  // Release ref to parent
++            Process->Parent = NULL;
++            MutexRelease(&m_processData.ProcessListLock);
++        }
++    }
++
+     // Go through the list of threads and notify each thread of termination
+     // For the current thread (if it belongs to the process being terminated)
+     // explicitly call ThreadExit
+@@ -529,6 +592,11 @@ _ProcessInit(
+         LockInit(&pProcess->ThreadListLock);
+         LockSetName(&pProcess->ThreadListLock, "ProcThrList");
+ 
++        // Initialize parent-child relationship fields
++        pProcess->Parent = NULL;
++        InitializeListHead(&pProcess->ChildrenList);
++        InitializeListHead(&pProcess->SiblingEntry);
++
+         // Do this as late as possible - we want to interfere as little as possible
+         // with the system management in case something goes wrong (PID + full process
+         // list management)
+diff --git a/HAL/HAL9000/src/usermode/syscall.c b/HAL/HAL9000/src/usermode/syscall.c
+index 9435502..5d2e6bc 100644
+--- a/HAL/HAL9000/src/usermode/syscall.c
++++ b/HAL/HAL9000/src/usermode/syscall.c
+@@ -95,6 +95,15 @@ SyscallHandler(
+                 (BYTE)pSyscallParameters[2]
+             );
+             break;
++        case SyscallIdProcessCreate:
++            status = SyscallProcessCreate(
++                (char*)pSyscallParameters[0],
++                (QWORD)pSyscallParameters[1],
++                (char*)pSyscallParameters[2],
++                (QWORD)pSyscallParameters[3],
++                (UM_HANDLE*)pSyscallParameters[4]
++            );
++            break;
+         // STUDENT TODO: implement the rest of the syscalls 
+         default:
+             LOG_ERROR("Unimplemented syscall called from User-space!\n");
+@@ -352,4 +361,121 @@ SyscallMemset(
+     return STATUS_SUCCESS;
+ }
+ 
++STATUS
++SyscallProcessCreate(
++    IN_READS_Z(PathLength)
++                char*               ProcessPath,
++    IN          QWORD               PathLength,
++    IN_READS_OPT_Z(ArgLength)
++                char*               Arguments,
++    IN          QWORD               ArgLength,
++    OUT         UM_HANDLE*          ProcessHandle
++)
++{
++    STATUS status;
++    PPROCESS pNewProcess;
++    PPROCESS pCurrentProcess;
++    char* pPathBuffer;
++    char* pArgumentsBuffer;
++
++    LOG_TRACE_USERMODE("SyscallProcessCreate called\n");
++
++    // Validate output handle pointer
++    if (ProcessHandle == NULL) {
++        LOG_ERROR("SyscallProcessCreate: ProcessHandle pointer is NULL\n");
++        return STATUS_INVALID_PARAMETER5;
++    }
++
++    // Validate path pointer and length
++    if (ProcessPath == NULL || PathLength == 0) {
++        LOG_ERROR("SyscallProcessCreate: ProcessPath is NULL or PathLength is 0\n");
++        return STATUS_INVALID_PARAMETER1;
++    }
++
++    pCurrentProcess = GetCurrentProcess();
++    if (pCurrentProcess == NULL) {
++        LOG_ERROR("SyscallProcessCreate: Failed to get current process\n");
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    // Validate that ProcessPath is in user-mode address space
++    status = MmuIsBufferValid((PBYTE)ProcessPath, (DWORD)PathLength, PAGE_RIGHTS_READ, pCurrentProcess);
++    if (!SUCCEEDED(status)) {
++        LOG_FUNC_ERROR("MmuIsBufferValid for ProcessPath", status);
++        return status;
++    }
++
++    // Validate that Arguments is in user-mode address space (if provided)
++    if (Arguments != NULL && ArgLength > 0) {
++        status = MmuIsBufferValid((PBYTE)Arguments, (DWORD)ArgLength, PAGE_RIGHTS_READ, pCurrentProcess);
++        if (!SUCCEEDED(status)) {
++            LOG_FUNC_ERROR("MmuIsBufferValid for Arguments", status);
++            return status;
++        }
++    }
++
++    // Validate that ProcessHandle pointer is in user-mode address space
++    status = MmuIsBufferValid((PBYTE)ProcessHandle, sizeof(UM_HANDLE), PAGE_RIGHTS_WRITE, pCurrentProcess);
++    if (!SUCCEEDED(status)) {
++        LOG_FUNC_ERROR("MmuIsBufferValid for ProcessHandle pointer", status);
++        return status;
++    }
++
++    // Allocate kernel buffers for path and arguments
++    // We need to copy the user-mode buffers to kernel space for ProcessCreate
++    pPathBuffer = ExAllocatePoolWithTag(PoolAllocateZeroMemory, PathLength + 1, HEAP_TEMP_TAG, 0);
++    if (pPathBuffer == NULL) {
++        LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag for PathBuffer", PathLength + 1);
++        return STATUS_HEAP_INSUFFICIENT_RESOURCES;
++    }
++
++    // Copy path from user-mode to kernel buffer
++    memcpy(pPathBuffer, ProcessPath, PathLength);
++    pPathBuffer[PathLength] = '\0';  // Null-terminate
++
++    pArgumentsBuffer = NULL;
++    if (Arguments != NULL && ArgLength > 0) {
++        pArgumentsBuffer = ExAllocatePoolWithTag(PoolAllocateZeroMemory, ArgLength + 1, HEAP_TEMP_TAG, 0);
++        if (pArgumentsBuffer == NULL) {
++            LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag for ArgumentsBuffer", ArgLength + 1);
++            ExFreePoolWithTag(pPathBuffer, HEAP_TEMP_TAG);
++            return STATUS_HEAP_INSUFFICIENT_RESOURCES;
++        }
++        memcpy(pArgumentsBuffer, Arguments, ArgLength);
++        pArgumentsBuffer[ArgLength] = '\0';  // Null-terminate
++    }
++
++    __try
++    {
++        // Call kernel ProcessCreate function
++        status = ProcessCreate(pPathBuffer, pArgumentsBuffer, &pNewProcess);
++        if (!SUCCEEDED(status)) {
++            LOG_FUNC_ERROR("ProcessCreate", status);
++            __leave;
++        }
++
++        LOG_TRACE_USERMODE("ProcessCreate succeeded, new process PID = 0x%X\n", pNewProcess->Id);
++
++        // Return the process handle (which is the PID) to user-mode
++        *ProcessHandle = (UM_HANDLE)pNewProcess->Id;
++
++        // Dereference the process (we got a reference from ProcessCreate)
++        ProcessCloseHandle(pNewProcess);
++
++        LOG_TRACE_USERMODE("SyscallProcessCreate: Created process with PID 0x%llx\n", *ProcessHandle);
++    }
++    __finally
++    {
++        // Free kernel buffers
++        if (pPathBuffer != NULL) {
++            ExFreePoolWithTag(pPathBuffer, HEAP_TEMP_TAG);
++        }
++        if (pArgumentsBuffer != NULL) {
++            ExFreePoolWithTag(pArgumentsBuffer, HEAP_TEMP_TAG);
++        }
++    }
++
++    return status;
++}
++
+ // STUDENT TODO: implement the rest of the syscalls
+\ No newline at end of file

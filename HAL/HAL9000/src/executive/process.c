@@ -272,6 +272,20 @@ ProcessCreate(
         }
         LOG_TRACE_PROCESS("Successfully initialized process!\n");
 
+        // Set parent process and add this process to parent's children list
+        {
+            PPROCESS pParentProcess = GetCurrentProcess();
+            pProcess->Parent = pParentProcess;
+            _ProcessReference(pParentProcess);  // Increment ref count for parent
+
+            MutexAcquire(&m_processData.ProcessListLock);
+            InsertTailList(&pParentProcess->ChildrenList, &pProcess->SiblingEntry);
+            MutexRelease(&m_processData.ProcessListLock);
+
+            LOG_TRACE_PROCESS("Process parent set to %s (PID 0x%X)\n", 
+                              ProcessGetName(pParentProcess), pParentProcess->Id);
+        }
+
         // This function must be called before MmuCreateAddressSpaceForProcess to be able to
         // determine the address from which the VA allocations should start (so they'll not
         // conflict with the PE image)
@@ -399,6 +413,55 @@ ProcessTerminate(
 
     pCurrentThread = GetCurrentThread();
     bFoundCurThreadInProcess = FALSE;
+
+    // Reparent all orphaned children to the system process
+    {
+        PPROCESS pSystemProcess = ProcessRetrieveSystemProcess();
+        PLIST_ENTRY pEntry = NULL;
+        PLIST_ENTRY pNextEntry = NULL;
+
+        MutexAcquire(&m_processData.ProcessListLock);
+
+        pEntry = Process->ChildrenList.Flink;
+        while (pEntry != &Process->ChildrenList)
+        {
+            PPROCESS pChildProcess = CONTAINING_RECORD(pEntry, PROCESS, SiblingEntry);
+            pNextEntry = pEntry->Flink;
+
+            // Remove child from current parent's list
+            RemoveEntryList(&pChildProcess->SiblingEntry);
+            InitializeListHead(&pChildProcess->SiblingEntry);
+
+            // Set new parent to system process
+            if (pChildProcess->Parent != NULL)
+            {
+                _ProcessDereference(pChildProcess->Parent);  // Release ref to old parent
+            }
+            pChildProcess->Parent = pSystemProcess;
+            _ProcessReference(pSystemProcess);  // Add ref to system process
+
+            // Add to system process's children list
+            InsertTailList(&pSystemProcess->ChildrenList, &pChildProcess->SiblingEntry);
+
+            LOG_TRACE_PROCESS("Reparented process %s (PID 0x%X) to system process\n",
+                              ProcessGetName(pChildProcess), pChildProcess->Id);
+
+            pEntry = pNextEntry;
+        }
+
+        MutexRelease(&m_processData.ProcessListLock);
+
+        // Remove this process from its parent's list
+        if (Process->Parent != NULL)
+        {
+            MutexAcquire(&m_processData.ProcessListLock);
+            RemoveEntryList(&Process->SiblingEntry);
+            InitializeListHead(&Process->SiblingEntry);
+            _ProcessDereference(Process->Parent);  // Release ref to parent
+            Process->Parent = NULL;
+            MutexRelease(&m_processData.ProcessListLock);
+        }
+    }
 
     // Go through the list of threads and notify each thread of termination
     // For the current thread (if it belongs to the process being terminated)
@@ -528,6 +591,11 @@ _ProcessInit(
         InitializeListHead(&pProcess->ThreadList);
         LockInit(&pProcess->ThreadListLock);
         LockSetName(&pProcess->ThreadListLock, "ProcThrList");
+
+        // Initialize parent-child relationship fields
+        pProcess->Parent = NULL;
+        InitializeListHead(&pProcess->ChildrenList);
+        InitializeListHead(&pProcess->SiblingEntry);
 
         // Do this as late as possible - we want to interfere as little as possible
         // with the system management in case something goes wrong (PID + full process

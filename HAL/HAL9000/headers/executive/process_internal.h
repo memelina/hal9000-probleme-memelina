@@ -61,6 +61,15 @@ typedef struct _PROCESS
 
     // VaSpace used only for UM virtual memory allocations
     struct _VMM_RESERVATION_SPACE*  VaSpace;
+
+    // Parent process pointer - NULL for system process
+    struct _PROCESS*                Parent;
+
+    // List of child processes created by this process
+    LIST_ENTRY                      ChildrenList;
+
+    // Sibling entry to link in parent's children list
+    LIST_ENTRY                      SiblingEntry;
 } PROCESS, *PPROCESS;
 
 //******************************************************************************

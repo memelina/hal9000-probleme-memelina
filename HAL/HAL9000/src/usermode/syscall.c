@@ -95,6 +95,15 @@ SyscallHandler(
                 (BYTE)pSyscallParameters[2]
             );
             break;
+        case SyscallIdProcessCreate:
+            status = SyscallProcessCreate(
+                (char*)pSyscallParameters[0],
+                (QWORD)pSyscallParameters[1],
+                (char*)pSyscallParameters[2],
+                (QWORD)pSyscallParameters[3],
+                (UM_HANDLE*)pSyscallParameters[4]
+            );
+            break;
         // STUDENT TODO: implement the rest of the syscalls 
         default:
             LOG_ERROR("Unimplemented syscall called from User-space!\n");
@@ -350,6 +359,123 @@ SyscallMemset(
     LOG_TRACE_USERMODE("SyscallMemset: Successfully filled %u bytes with value 0x%X\n",
                        BytesToWrite, ValueToWrite);
     return STATUS_SUCCESS;
+}
+
+STATUS
+SyscallProcessCreate(
+    IN_READS_Z(PathLength)
+                char*               ProcessPath,
+    IN          QWORD               PathLength,
+    IN_READS_OPT_Z(ArgLength)
+                char*               Arguments,
+    IN          QWORD               ArgLength,
+    OUT         UM_HANDLE*          ProcessHandle
+)
+{
+    STATUS status;
+    PPROCESS pNewProcess;
+    PPROCESS pCurrentProcess;
+    char* pPathBuffer;
+    char* pArgumentsBuffer;
+
+    LOG_TRACE_USERMODE("SyscallProcessCreate called\n");
+
+    // Validate output handle pointer
+    if (ProcessHandle == NULL) {
+        LOG_ERROR("SyscallProcessCreate: ProcessHandle pointer is NULL\n");
+        return STATUS_INVALID_PARAMETER5;
+    }
+
+    // Validate path pointer and length
+    if (ProcessPath == NULL || PathLength == 0) {
+        LOG_ERROR("SyscallProcessCreate: ProcessPath is NULL or PathLength is 0\n");
+        return STATUS_INVALID_PARAMETER1;
+    }
+
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL) {
+        LOG_ERROR("SyscallProcessCreate: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Validate that ProcessPath is in user-mode address space
+    status = MmuIsBufferValid((PBYTE)ProcessPath, (DWORD)PathLength, PAGE_RIGHTS_READ, pCurrentProcess);
+    if (!SUCCEEDED(status)) {
+        LOG_FUNC_ERROR("MmuIsBufferValid for ProcessPath", status);
+        return status;
+    }
+
+    // Validate that Arguments is in user-mode address space (if provided)
+    if (Arguments != NULL && ArgLength > 0) {
+        status = MmuIsBufferValid((PBYTE)Arguments, (DWORD)ArgLength, PAGE_RIGHTS_READ, pCurrentProcess);
+        if (!SUCCEEDED(status)) {
+            LOG_FUNC_ERROR("MmuIsBufferValid for Arguments", status);
+            return status;
+        }
+    }
+
+    // Validate that ProcessHandle pointer is in user-mode address space
+    status = MmuIsBufferValid((PBYTE)ProcessHandle, sizeof(UM_HANDLE), PAGE_RIGHTS_WRITE, pCurrentProcess);
+    if (!SUCCEEDED(status)) {
+        LOG_FUNC_ERROR("MmuIsBufferValid for ProcessHandle pointer", status);
+        return status;
+    }
+
+    // Allocate kernel buffers for path and arguments
+    // We need to copy the user-mode buffers to kernel space for ProcessCreate
+    pPathBuffer = ExAllocatePoolWithTag(PoolAllocateZeroMemory, PathLength + 1, HEAP_TEMP_TAG, 0);
+    if (pPathBuffer == NULL) {
+        LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag for PathBuffer", PathLength + 1);
+        return STATUS_HEAP_INSUFFICIENT_RESOURCES;
+    }
+
+    // Copy path from user-mode to kernel buffer
+    memcpy(pPathBuffer, ProcessPath, PathLength);
+    pPathBuffer[PathLength] = '\0';  // Null-terminate
+
+    pArgumentsBuffer = NULL;
+    if (Arguments != NULL && ArgLength > 0) {
+        pArgumentsBuffer = ExAllocatePoolWithTag(PoolAllocateZeroMemory, ArgLength + 1, HEAP_TEMP_TAG, 0);
+        if (pArgumentsBuffer == NULL) {
+            LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag for ArgumentsBuffer", ArgLength + 1);
+            ExFreePoolWithTag(pPathBuffer, HEAP_TEMP_TAG);
+            return STATUS_HEAP_INSUFFICIENT_RESOURCES;
+        }
+        memcpy(pArgumentsBuffer, Arguments, ArgLength);
+        pArgumentsBuffer[ArgLength] = '\0';  // Null-terminate
+    }
+
+    __try
+    {
+        // Call kernel ProcessCreate function
+        status = ProcessCreate(pPathBuffer, pArgumentsBuffer, &pNewProcess);
+        if (!SUCCEEDED(status)) {
+            LOG_FUNC_ERROR("ProcessCreate", status);
+            __leave;
+        }
+
+        LOG_TRACE_USERMODE("ProcessCreate succeeded, new process PID = 0x%X\n", pNewProcess->Id);
+
+        // Return the process handle (which is the PID) to user-mode
+        *ProcessHandle = (UM_HANDLE)pNewProcess->Id;
+
+        // Dereference the process (we got a reference from ProcessCreate)
+        ProcessCloseHandle(pNewProcess);
+
+        LOG_TRACE_USERMODE("SyscallProcessCreate: Created process with PID 0x%llx\n", *ProcessHandle);
+    }
+    __finally
+    {
+        // Free kernel buffers
+        if (pPathBuffer != NULL) {
+            ExFreePoolWithTag(pPathBuffer, HEAP_TEMP_TAG);
+        }
+        if (pArgumentsBuffer != NULL) {
+            ExFreePoolWithTag(pArgumentsBuffer, HEAP_TEMP_TAG);
+        }
+    }
+
+    return status;
 }
 
 // STUDENT TODO: implement the rest of the syscalls
