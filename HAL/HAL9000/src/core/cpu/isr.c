@@ -150,11 +150,38 @@ _IsrExceptionHandler(
 
     if (!exceptionHandled)
     {
+        // IMPLEMENTATION: Handle user-mode exceptions gracefully
+        // Purpose: Prevent user application exceptions from crashing the kernel
+        // Strategy: Check if exception occurred in user-mode (unprivileged)
+        //          If so, terminate only the offending process, not the kernel
+        //          If in kernel-mode, crash with full diagnostics (expected)
+        
         if (!GdtIsSegmentPrivileged((WORD)StackPointer->Registers.CS))
         {
+            // IMPLEMENTATION: User-mode exception detected
+            // The exception occurred in a user application, not in kernel code
+            // Terminate the offending process gracefully and continue kernel execution
+            
             PPROCESS currProcess = GetCurrentProcess();
-            LOG_TRACE_EXCEPTION("Terminating process %s\n", ProcessGetName(currProcess));
+            LOG_ERROR("User-mode exception 0x%x [%s] in process %s at address 0x%X\n",
+                      InterruptIndex, 
+                      EXCEPTION_NAME[InterruptIndex],
+                      ProcessGetName(currProcess),
+                      StackPointer->Registers.Rip);
+            
+            // Log detailed exception information for debugging
+            LOG_TRACE_EXCEPTION("Terminating user process: %s\n", ProcessGetName(currProcess));
+            LOG_TRACE_EXCEPTION("Exception at RIP: 0x%X, CS: 0x%X, RSP: 0x%X\n",
+                                StackPointer->Registers.Rip,
+                                StackPointer->Registers.CS,
+                                StackPointer->Registers.Rsp);
+            
+            // Terminate the user process
+            // The kernel continues to run with other processes unaffected
             ProcessTerminate(currProcess);
+            
+            // Mark exception as handled to prevent kernel crash
+            exceptionHandled = TRUE;
         }
     } 
 
@@ -187,6 +214,12 @@ _IsrExceptionHandler(
         }
     }
 
+    // VERIFICATION: Exception handling with user-mode protection
+    // If exceptionHandled is FALSE here, it means:
+    // - The exception occurred in kernel mode, OR
+    // - A serious exception occurred that we couldn't recover from
+    // In both cases, crashing the kernel is appropriate (ASSERT_INFO)
+    // User-mode exceptions are now marked as handled and won't reach this ASSERT
     ASSERT_INFO(exceptionHandled, "Exception 0x%x was not handled\n", InterruptIndex);
 }
 
