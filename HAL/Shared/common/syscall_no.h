@@ -31,5 +31,8 @@ typedef enum _SYSCALL_ID
     // Memory operations
     SyscallIdMemset,
 
-    SyscallIdReserved = SyscallIdMemset + 1
+    // System control
+    SyscallIdDisableSyscalls,
+
+    SyscallIdReserved = SyscallIdDisableSyscalls + 1
 } SYSCALL_ID;

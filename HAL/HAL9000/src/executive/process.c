@@ -597,6 +597,9 @@ _ProcessInit(
         InitializeListHead(&pProcess->ChildrenList);
         InitializeListHead(&pProcess->SiblingEntry);
 
+        // Initialize syscall control
+        pProcess->SyscallsDisabled = FALSE;
+
         // Do this as late as possible - we want to interfere as little as possible
         // with the system management in case something goes wrong (PID + full process
         // list management)

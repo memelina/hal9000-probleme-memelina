@@ -325,3 +325,18 @@ SyscallMemset(
     IN                              DWORD BytesToWrite,
     IN                              BYTE  ValueToWrite
     );
+
+// SyscallIdDisableSyscalls
+//******************************************************************************
+// Function:     SyscallDisableSyscalls
+// Description:  Disables or enables all system calls. When disabled, all system
+//               calls except SyscallDisableSyscalls itself will fail with
+//               STATUS_UNSUPPORTED. When enabled, system calls work normally.
+// Returns:      STATUS - always STATUS_SUCCESS
+// Parameter:    IN BOOLEAN Disable - TRUE to disable all other syscalls,
+//               FALSE to enable them
+//******************************************************************************
+STATUS
+SyscallDisableSyscalls(
+    IN          BOOLEAN     Disable
+    );

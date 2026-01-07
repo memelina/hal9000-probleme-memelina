@@ -68,6 +68,15 @@ SyscallHandler(
         // The first parameter is the system call ID, we don't care about it => +1
         pSyscallParameters = (PQWORD)usermodeProcessorState->RegisterValues[RegisterRbp] + 1;
 
+        // Check if syscalls are disabled for this process (except for SyscallIdDisableSyscalls itself)
+        if ((sysCallId != SyscallIdDisableSyscalls) && GetCurrentProcess()->SyscallsDisabled)
+        {
+            LOG_WARNING("Syscall %u blocked: syscalls are disabled for process %s (PID 0x%X)\n",
+                        sysCallId, ProcessGetName(GetCurrentProcess()), GetCurrentProcess()->Id);
+            status = STATUS_UNSUPPORTED;
+            __leave;
+        }
+
         // Dispatch syscalls
         switch (sysCallId)
         {
@@ -103,6 +112,9 @@ SyscallHandler(
                 (QWORD)pSyscallParameters[3],
                 (UM_HANDLE*)pSyscallParameters[4]
             );
+            break;
+        case SyscallIdDisableSyscalls:
+            status = SyscallDisableSyscalls((BOOLEAN)pSyscallParameters[0]);
             break;
         // STUDENT TODO: implement the rest of the syscalls 
         default:
@@ -358,6 +370,34 @@ SyscallMemset(
 
     LOG_TRACE_USERMODE("SyscallMemset: Successfully filled %u bytes with value 0x%X\n",
                        BytesToWrite, ValueToWrite);
+    return STATUS_SUCCESS;
+}
+
+STATUS
+SyscallDisableSyscalls(
+    IN      BOOLEAN     Disable
+    )
+{
+    PPROCESS pProcess = GetCurrentProcess();
+
+    ASSERT(pProcess != NULL);
+
+    LOG_TRACE_USERMODE("SyscallDisableSyscalls called: Disable=%u\n", Disable);
+
+    // Set the SyscallsDisabled flag for the current process
+    pProcess->SyscallsDisabled = Disable;
+
+    if (Disable)
+    {
+        LOG_WARNING("SyscallDisableSyscalls: All syscalls disabled for process %s (PID 0x%X)\n",
+                    ProcessGetName(pProcess), pProcess->Id);
+    }
+    else
+    {
+        LOG_WARNING("SyscallDisableSyscalls: All syscalls re-enabled for process %s (PID 0x%X)\n",
+                    ProcessGetName(pProcess), pProcess->Id);
+    }
+
     return STATUS_SUCCESS;
 }
 

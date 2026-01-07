@@ -209,3 +209,11 @@ SyscallMemset(
 {
     return SyscallEntry(SyscallIdMemset, Address, BytesToWrite, ValueToWrite);
 }
+// SyscallIdDisableSyscalls
+STATUS
+SyscallDisableSyscalls(
+    IN          BOOLEAN     Disable
+    )
+{
+    return SyscallEntry(SyscallIdDisableSyscalls, Disable, 0, 0, 0, 0);
+}

@@ -70,6 +70,9 @@ typedef struct _PROCESS
 
     // Sibling entry to link in parent's children list
     LIST_ENTRY                      SiblingEntry;
+
+    // Set to TRUE to disable all syscalls except SyscallIdDisableSyscalls
+    BOOLEAN                         SyscallsDisabled;
 } PROCESS, *PPROCESS;
 
 //******************************************************************************

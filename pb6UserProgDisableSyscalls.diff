@@ -1,0 +1,162 @@
+diff --git a/HAL/HAL9000/headers/executive/process_internal.h b/HAL/HAL9000/headers/executive/process_internal.h
+index 1f98a10..5784c6e 100644
+--- a/HAL/HAL9000/headers/executive/process_internal.h
++++ b/HAL/HAL9000/headers/executive/process_internal.h
+@@ -70,6 +70,9 @@ typedef struct _PROCESS
+ 
+     // Sibling entry to link in parent's children list
+     LIST_ENTRY                      SiblingEntry;
++
++    // Set to TRUE to disable all syscalls except SyscallIdDisableSyscalls
++    BOOLEAN                         SyscallsDisabled;
+ } PROCESS, *PPROCESS;
+ 
+ //******************************************************************************
+diff --git a/HAL/HAL9000/src/executive/process.c b/HAL/HAL9000/src/executive/process.c
+index 8ea3fe6..be5a030 100644
+--- a/HAL/HAL9000/src/executive/process.c
++++ b/HAL/HAL9000/src/executive/process.c
+@@ -597,6 +597,9 @@ _ProcessInit(
+         InitializeListHead(&pProcess->ChildrenList);
+         InitializeListHead(&pProcess->SiblingEntry);
+ 
++        // Initialize syscall control
++        pProcess->SyscallsDisabled = FALSE;
++
+         // Do this as late as possible - we want to interfere as little as possible
+         // with the system management in case something goes wrong (PID + full process
+         // list management)
+diff --git a/HAL/HAL9000/src/usermode/syscall.c b/HAL/HAL9000/src/usermode/syscall.c
+index 5d2e6bc..d5453f1 100644
+--- a/HAL/HAL9000/src/usermode/syscall.c
++++ b/HAL/HAL9000/src/usermode/syscall.c
+@@ -68,6 +68,15 @@ SyscallHandler(
+         // The first parameter is the system call ID, we don't care about it => +1
+         pSyscallParameters = (PQWORD)usermodeProcessorState->RegisterValues[RegisterRbp] + 1;
+ 
++        // Check if syscalls are disabled for this process (except for SyscallIdDisableSyscalls itself)
++        if ((sysCallId != SyscallIdDisableSyscalls) && GetCurrentProcess()->SyscallsDisabled)
++        {
++            LOG_WARNING("Syscall %u blocked: syscalls are disabled for process %s (PID 0x%X)\n",
++                        sysCallId, ProcessGetName(GetCurrentProcess()), GetCurrentProcess()->Id);
++            status = STATUS_UNSUPPORTED;
++            __leave;
++        }
++
+         // Dispatch syscalls
+         switch (sysCallId)
+         {
+@@ -104,6 +113,9 @@ SyscallHandler(
+                 (UM_HANDLE*)pSyscallParameters[4]
+             );
+             break;
++        case SyscallIdDisableSyscalls:
++            status = SyscallDisableSyscalls((BOOLEAN)pSyscallParameters[0]);
++            break;
+         // STUDENT TODO: implement the rest of the syscalls 
+         default:
+             LOG_ERROR("Unimplemented syscall called from User-space!\n");
+@@ -361,6 +373,34 @@ SyscallMemset(
+     return STATUS_SUCCESS;
+ }
+ 
++STATUS
++SyscallDisableSyscalls(
++    IN      BOOLEAN     Disable
++    )
++{
++    PPROCESS pProcess = GetCurrentProcess();
++
++    ASSERT(pProcess != NULL);
++
++    LOG_TRACE_USERMODE("SyscallDisableSyscalls called: Disable=%u\n", Disable);
++
++    // Set the SyscallsDisabled flag for the current process
++    pProcess->SyscallsDisabled = Disable;
++
++    if (Disable)
++    {
++        LOG_WARNING("SyscallDisableSyscalls: All syscalls disabled for process %s (PID 0x%X)\n",
++                    ProcessGetName(pProcess), pProcess->Id);
++    }
++    else
++    {
++        LOG_WARNING("SyscallDisableSyscalls: All syscalls re-enabled for process %s (PID 0x%X)\n",
++                    ProcessGetName(pProcess), pProcess->Id);
++    }
++
++    return STATUS_SUCCESS;
++}
++
+ STATUS
+ SyscallProcessCreate(
+     IN_READS_Z(PathLength)
+diff --git a/HAL/Shared/common/syscall_func.h b/HAL/Shared/common/syscall_func.h
+index 81e62f4..dc53c7f 100644
+--- a/HAL/Shared/common/syscall_func.h
++++ b/HAL/Shared/common/syscall_func.h
+@@ -324,4 +324,19 @@ SyscallMemset(
+     OUT_WRITES(BytesToWrite)        PBYTE Address,
+     IN                              DWORD BytesToWrite,
+     IN                              BYTE  ValueToWrite
++    );
++
++// SyscallIdDisableSyscalls
++//******************************************************************************
++// Function:     SyscallDisableSyscalls
++// Description:  Disables or enables all system calls. When disabled, all system
++//               calls except SyscallDisableSyscalls itself will fail with
++//               STATUS_UNSUPPORTED. When enabled, system calls work normally.
++// Returns:      STATUS - always STATUS_SUCCESS
++// Parameter:    IN BOOLEAN Disable - TRUE to disable all other syscalls,
++//               FALSE to enable them
++//******************************************************************************
++STATUS
++SyscallDisableSyscalls(
++    IN          BOOLEAN     Disable
+     );
+\ No newline at end of file
+diff --git a/HAL/Shared/common/syscall_no.h b/HAL/Shared/common/syscall_no.h
+index 3df6ead..9bda4d8 100644
+--- a/HAL/Shared/common/syscall_no.h
++++ b/HAL/Shared/common/syscall_no.h
+@@ -31,5 +31,8 @@ typedef enum _SYSCALL_ID
+     // Memory operations
+     SyscallIdMemset,
+ 
+-    SyscallIdReserved = SyscallIdMemset + 1
++    // System control
++    SyscallIdDisableSyscalls,
++
++    SyscallIdReserved = SyscallIdDisableSyscalls + 1
+ } SYSCALL_ID;
+diff --git a/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt b/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
+index 67b0b56..2fc7523 100644
+--- a/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
++++ b/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
+@@ -2,7 +2,4 @@ cmake_minimum_required(VERSION 3.28.3 FATAL_ERROR)
+ 
+ add_subdirectory(Arguments)
+ add_subdirectory(BadActions)
+-add_subdirectory(FileSyscalls)
+-add_subdirectory(MemsetTest)
+-add_subdirectory(ProcessSyscalls)
+-add_subdirectory(ThreadSyscalls)
++add_subdirectory(DisableSyscallsTest)
+diff --git a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+index 9718f99..ef013ab 100644
+--- a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
++++ b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+@@ -209,3 +209,11 @@ SyscallMemset(
+ {
+     return SyscallEntry(SyscallIdMemset, Address, BytesToWrite, ValueToWrite);
+ }
++// SyscallIdDisableSyscalls
++STATUS
++SyscallDisableSyscalls(
++    IN          BOOLEAN     Disable
++    )
++{
++    return SyscallEntry(SyscallIdDisableSyscalls, Disable, 0, 0, 0, 0);
++}
+\ No newline at end of file
