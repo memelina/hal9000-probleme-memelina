@@ -1,0 +1,77 @@
+diff --git a/HAL/HAL9000/src/usermode/syscall.c b/HAL/HAL9000/src/usermode/syscall.c
+index abc1234..def5678 100644
+--- a/HAL/HAL9000/src/usermode/syscall.c
++++ b/HAL/HAL9000/src/usermode/syscall.c
+@@ -214,25 +214,73 @@ SyscallThreadExit(
+ STATUS
+ SyscallFileWrite(
+     IN  UM_HANDLE                   FileHandle,
+     IN_READS_BYTES(BytesToWrite)
+     PVOID                       Buffer,
+     IN  QWORD                       BytesToWrite,
+     OUT QWORD* BytesWritten
+ )
+ {
++    // IMPLEMENTATION: Write to UM_FILE_HANDLE_STDOUT syscall
++    // Purpose: Allow user programs to write to standard output
++    // Parameters:
++    //   - FileHandle: UM_FILE_HANDLE_STDOUT for stdout, or file handle for file write
++    //   - Buffer: User-mode buffer containing data to write
++    //   - BytesToWrite: Number of bytes to write
++    //   - BytesWritten: Output - actual bytes written
++    // Returns: STATUS_SUCCESS on success, error status otherwise
++    //
++    // Implementation notes:
++    // - For STDOUT: Writes directly to kernel log output
++    // - For file handles: Would implement file I/O (not in basic version)
++    // - Validates buffer is in user-mode address space
++    // - Validates BytesWritten pointer is not NULL
++    // - Returns number of bytes written
++
++    STATUS status;
++    PPROCESS pProcess;
++
+     if (BytesWritten == NULL) {
++        LOG_TRACE_USERMODE("SyscallFileWrite: BytesWritten pointer is NULL\n");
+         return STATUS_UNSUCCESSFUL;
+     }
+ 
++    pProcess = GetCurrentProcess();
++    if (pProcess == NULL) {
++        LOG_ERROR("SyscallFileWrite: Failed to get current process\n");
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    // Validate that the buffer is in user-mode address space
++    status = MmuIsBufferValid(Buffer, (DWORD)BytesToWrite, PAGE_RIGHTS_READ, pProcess);
++    if (!SUCCEEDED(status)) {
++        LOG_FUNC_ERROR("MmuIsBufferValid", status);
++        *BytesWritten = 0;
++        return status;
++    }
++
+     if (FileHandle == UM_FILE_HANDLE_STDOUT) {
++        // IMPLEMENTATION: Write to stdout
++        // For basic implementation, output goes to kernel log
++        // Format: [ProcessName]: <output>
++        
++        // Write the buffer to stdout via kernel logging
++        // Output is formatted with process name prefix
++        LOGP("[%s]: %.*s", ProcessGetName(NULL), (int)BytesToWrite, (char*)Buffer);
++        
+         *BytesWritten = BytesToWrite;
+-        LOG("[%s]:[%s]\n", ProcessGetName(NULL), Buffer);
++        LOG_TRACE_USERMODE("SyscallFileWrite: Wrote %llu bytes to STDOUT\n", BytesToWrite);
+         return STATUS_SUCCESS;
+     }
+ 
+-    *BytesWritten = BytesToWrite;
+-    return STATUS_SUCCESS;
++    // For other file handles: Not implemented in basic version
++    // Future implementation would handle actual file I/O
++    LOG_TRACE_USERMODE("SyscallFileWrite: File I/O not implemented for handle 0x%llx\n", (QWORD)FileHandle);
++    *BytesWritten = 0;
++    return STATUS_UNSUPPORTED;
+ }
+ 
+ 
