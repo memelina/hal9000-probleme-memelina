@@ -1,0 +1,403 @@
+diff --git a/HAL/HAL9000/headers/apps/cmd_calculatesum_helper.h b/HAL/HAL9000/headers/apps/cmd_calculatesum_helper.h
+index 1234567..2345678 100644
+--- a/HAL/HAL9000/headers/apps/cmd_calculatesum_helper.h
++++ b/HAL/HAL9000/headers/apps/cmd_calculatesum_helper.h
+@@ -7,3 +7,9 @@ void
+     IN_Z    char*       NumberOfThreadsString,
+     IN_Z    char*       FilePath
+     );
++
++void
++(CDECL CmdCalculateSumShared)(
++    IN      QWORD       NumberOfParameters,
++    IN_Z    char*       NumberOfThreadsString,
++    IN_Z    char*       FilePath
++    );
+diff --git a/HAL/HAL9000/src/apps/cmd_calculatesum_helper.c b/HAL/HAL9000/src/apps/cmd_calculatesum_helper.c
+index 3456789..4567890 100644
+--- a/HAL/HAL9000/src/apps/cmd_calculatesum_helper.c
++++ b/HAL/HAL9000/src/apps/cmd_calculatesum_helper.c
+@@ -3,6 +3,7 @@
+ 
+ #include "cal_annotate.h"
+ #include "cal_seh.h"
++#include "cal_atomic.h"
+ #include "print.h"
+ #include "io.h"
++#include "iomu.h"
+ #include "strutils.h"
+ #include "os_time.h"
+ #include "thread.h"
+@@ -15,6 +16,17 @@ typedef struct _THREAD_SUM_CONTEXT
+     QWORD       BytesToProcess;
+     QWORD       Sum;
+     PFILE_OBJECT FileHandle;
+     STATUS      Status;
+ } THREAD_SUM_CONTEXT, *PTHREAD_SUM_CONTEXT;
++
++// Shared sum context for Problem 10 - using shared variable with atomic operations
++typedef struct _THREAD_SHARED_SUM_CONTEXT
++{
++    QWORD       ByteOffset;         // Starting byte offset for this thread
++    QWORD       BytesToProcess;     // Number of bytes for this thread to process
++    QWORD volatile *SharedSum;      // Pointer to shared sum variable (atomic updates)
++    PFILE_OBJECT FileHandle;        // File object to read from
++    STATUS      Status;             // Status of thread execution
++} THREAD_SHARED_SUM_CONTEXT, *PTHREAD_SHARED_SUM_CONTEXT;
+ 
+ static
+ STATUS
+@@ -92,6 +104,86 @@ _CmdCalculateSumThreadFunc(
+     pContext->Status = status;
+     return status;
+ }
++
++// Thread function for Problem 10: uses shared sum with atomic operations
++static
++STATUS
++(CDECL MS_ABI _CmdCalculateSumSharedThreadFunc)(
++    IN      PVOID   Context
++    )
++{
++    PTHREAD_SHARED_SUM_CONTEXT pContext;
++    PBYTE pBuffer;
++    QWORD bytesRemaining;
++    QWORD bytesRead;
++    QWORD currentOffset;
++    QWORD localSum;
++    STATUS status;
++    QWORD i;
++
++    UNREFERENCED_PARAMETER(Context);
++
++    pContext = (PTHREAD_SHARED_SUM_CONTEXT) Context;
++    ASSERT(NULL != pContext);
++    ASSERT(NULL != pContext->SharedSum);
++
++    status = STATUS_SUCCESS;
++    pBuffer = NULL;
++    bytesRemaining = pContext->BytesToProcess;
++    currentOffset = pContext->ByteOffset;
++    localSum = 0;
++
++    __try
++    {
++        // Allocate a temporary buffer for reading
++        pBuffer = ExAllocatePoolWithTag(0, CALCULATESUM_BUFFER_SIZE, HEAP_TEMP_TAG, 0);
++        if (NULL == pBuffer)
++        {
++            LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag", CALCULATESUM_BUFFER_SIZE);
++            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
++            __leave;
++        }
++
++        // Read file in chunks and calculate sum locally first
++        while (0 != bytesRemaining)
++        {
++            QWORD bytesToRead = (QWORD)min(bytesRemaining, CALCULATESUM_BUFFER_SIZE);
++
++            status = IoReadFile(pContext->FileHandle,
++                               bytesToRead,
++                               &currentOffset,
++                               pBuffer,
++                               &bytesRead);
++            if (!SUCCEEDED(status))
++            {
++                LOG_FUNC_ERROR("IoReadFile", status);
++                __leave;
++            }
++
++            // Sum the bytes read into local variable
++            for (i = 0; i < bytesRead; ++i)
++            {
++                localSum += pBuffer[i];
++            }
++
++            bytesRemaining -= bytesRead;
++            currentOffset += bytesRead;
++        }
++
++        // Add local sum to shared sum using atomic operation
++        AtomicExchangeAdd64((int64_t volatile *)pContext->SharedSum, (int64_t)localSum);
++    }
++    __finally
++    {
++        if (NULL != pBuffer)
++        {
++            ExFreePoolWithTag(pBuffer, HEAP_TEMP_TAG);
++            pBuffer = NULL;
++        }
++    }
++
++    pContext->Status = status;
++    return status;
++}
+ 
+ void
+ (CDECL CmdCalculateSum)(
+@@ -299,3 +391,161 @@ _CmdCalculateSumThreadFunc)(
+     }
+ }
+ 
++// Problem 10: Calculate sum using shared variable with atomic operations
++// Compares performance with the per-thread sum approach
++void
++(CDECL CmdCalculateSumShared)(
++    IN      QWORD       NumberOfParameters,
++    IN_Z    char*       NumberOfThreadsString,
++    IN_Z    char*       FilePath
++    )
++{
++    STATUS status;
++    PFILE_OBJECT pFileObject;
++    FILE_INFORMATION fileInfo;
++    DWORD numThreads;
++    PTHREAD *pThreads;
++    THREAD_SHARED_SUM_CONTEXT *pContexts;
++    QWORD sharedSum;
++    DWORD i;
++    QWORD bytesPerThread;
++    QWORD remainingBytes;
++    UINT64 startTime;
++    UINT64 endTime;
++    UINT64 elapsedUs;
++
++    ASSERT(NumberOfParameters == 2);
++
++    if (NULL == NumberOfThreadsString || NULL == FilePath)
++    {
++        printf("Usage: /calculatesumshared $N $FILE\n");
++        return;
++    }
++
++    // Parse number of threads
++    atoi32(&numThreads, NumberOfThreadsString, BASE_TEN);
++    if (numThreads == 0)
++    {
++        printf("Invalid number of threads: %s\n", NumberOfThreadsString);
++        return;
++    }
++
++    pFileObject = NULL;
++    pThreads = NULL;
++    pContexts = NULL;
++    sharedSum = 0;
++    memzero(&fileInfo, sizeof(FILE_INFORMATION));
++
++    printf("=== Problem 10: Shared Sum with Atomic Operations ===\n");
++    printf("Will calculate sum of bytes in file: %s using %d threads\n", FilePath, numThreads);
++
++    __try
++    {
++        // Open the file
++        status = IoCreateFile(&pFileObject,
++                             FilePath,
++                             FALSE,
++                             FALSE,
++                             FALSE);
++        if (!SUCCEEDED(status))
++        {
++            printf("IoCreateFile failed with status: 0x%x\n", status);
++            __leave;
++        }
++
++        // Get file information
++        status = IoQueryInformationFile(pFileObject, &fileInfo);
++        if (!SUCCEEDED(status))
++        {
++            printf("IoQueryInformationFile failed with status: 0x%x\n", status);
++            __leave;
++        }
++
++        if (fileInfo.FileSize == 0)
++        {
++            printf("File is empty. Sum = 0\n");
++            __leave;
++        }
++
++        printf("File size: %llu bytes\n", fileInfo.FileSize);
++
++        // Allocate thread array
++        pThreads = ExAllocatePoolWithTag(PoolAllocateZeroMemory,
++                                        sizeof(PTHREAD) * numThreads,
++                                        HEAP_TEMP_TAG,
++                                        0);
++        if (NULL == pThreads)
++        {
++            LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag", sizeof(PTHREAD) * numThreads);
++            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
++            __leave;
++        }
++
++        // Allocate context array
++        pContexts = ExAllocatePoolWithTag(PoolAllocateZeroMemory,
++                                         sizeof(THREAD_SHARED_SUM_CONTEXT) * numThreads,
++                                         HEAP_TEMP_TAG,
++                                         0);
++        if (NULL == pContexts)
++        {
++            LOG_FUNC_ERROR_ALLOC("ExAllocatePoolWithTag", sizeof(THREAD_SHARED_SUM_CONTEXT) * numThreads);
++            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
++            __leave;
++        }
++
++        // Calculate how many bytes each thread should process
++        bytesPerThread = fileInfo.FileSize / numThreads;
++        remainingBytes = fileInfo.FileSize % numThreads;
++
++        // Get starting time for performance measurement
++        startTime = IomuGetSystemTimeUs();
++
++        // Create threads
++        for (i = 0; i < numThreads; ++i)
++        {
++            char threadName[MAX_PATH];
++
++            pContexts[i].FileHandle = pFileObject;
++            pContexts[i].ByteOffset = i * bytesPerThread;
++            pContexts[i].BytesToProcess = bytesPerThread;
++            pContexts[i].SharedSum = &sharedSum;  // All threads share the same sum variable
++            
++            // Give any remaining bytes to the last thread
++            if (i == numThreads - 1)
++            {
++                pContexts[i].BytesToProcess += remainingBytes;
++            }
++
++            snprintf(threadName, sizeof(threadName), "CalcSumShared-%d", i);
++
++            status = ThreadCreate(threadName,
++                                 ThreadPriorityDefault,
++                                 _CmdCalculateSumSharedThreadFunc,
++                                 &pContexts[i],
++                                 &pThreads[i]);
++            if (!SUCCEEDED(status))
++            {
++                printf("ThreadCreate failed with status: 0x%x\n", status);
++                __leave;
++            }
++        }
++
++        // Wait for all threads to complete
++        for (i = 0; i < numThreads; ++i)
++        {
++            ThreadWaitForTermination(pThreads[i], &status);
++            if (!SUCCEEDED(status))
++            {
++                printf("ThreadWaitForTermination failed with status: 0x%x\n", status);
++                __leave;
++            }
++
++            // Check if thread encountered an error
++            if (!SUCCEEDED(pContexts[i].Status))
++            {
++                printf("Thread %d failed with status: 0x%x\n", i, pContexts[i].Status);
++                __leave;
++            }
++
++            ThreadCloseHandle(pThreads[i]);
++            pThreads[i] = NULL;
++        }
++
++        // Get ending time for performance measurement
++        endTime = IomuGetSystemTimeUs();
++        elapsedUs = endTime - startTime;
++
++        printf("\n=== RESULTS ===\n");
++        printf("Total sum: %llu\n", sharedSum);
++        printf("Execution time: %llu microseconds (%llu ms)\n", elapsedUs, elapsedUs / 1000);
++        printf("\nAnalysis:\n");
++        printf("- Implementation: Single shared sum with ATOMIC operations\n");
++        printf("- Synchronization: AtomicExchangeAdd64 for lock-free updates\n");
++        printf("- Advantage: No lock contention, minimal overhead\n");
++        printf("- Pattern: Each thread accumulates locally, updates shared sum once at end\n");
++    }
++    __finally
++    {
++        if (NULL != pFileObject)
++        {
++            status = IoCloseFile(pFileObject);
++            if (!SUCCEEDED(status))
++            {
++                printf("IoCloseFile failed with status: 0x%x\n", status);
++            }
++            pFileObject = NULL;
++        }
++
++        if (NULL != pThreads)
++        {
++            ExFreePoolWithTag(pThreads, HEAP_TEMP_TAG);
++            pThreads = NULL;
++        }
++
++        if (NULL != pContexts)
++        {
++            ExFreePoolWithTag(pContexts, HEAP_TEMP_TAG);
++            pContexts = NULL;
++        }
++    }
++}
+diff --git a/HAL/HAL9000/src/apps/cmd_interpreter.c b/HAL/HAL9000/src/apps/cmd_interpreter.c
+index abcdefg..bcdefgh 100644
+--- a/HAL/HAL9000/src/apps/cmd_interpreter.c
++++ b/HAL/HAL9000/src/apps/cmd_interpreter.c
+@@ -84,6 +84,7 @@ static const COMMAND_DEFINITION COMMANDS[] =
+     { "displaymutex", "Displays all mutexes and waiting threads", (PFUNC_GenericCommand) CmdDisplayMutex, 0, 0},
+     { "testcondvars", "Tests conditional variables with producer-consumer pattern", (PFUNC_GenericCommand) CmdTestCondVar, 0, 0},
+     { "calculatesum", "$N $FILE\n\tCalculates sum of bytes in file using N threads\n\t$N number of threads\n\t$FILE path to file", (PFUNC_GenericCommand) CmdCalculateSum, 2, 2},
++    { "calculatesumshared", "$N $FILE\n\tCalculates sum using shared variable with atomic operations\n\t$N number of threads\n\t$FILE path to file", (PFUNC_GenericCommand) CmdCalculateSumShared, 2, 2},
+     { "run", "$TEST [$NO_OF_THREADS]\n\tRuns the $TEST specified"
+              "\n\t$NO_OF_THREADS the number of threads for running the test,"
+              "if the number is not specified then it will run on 2 * NumberOfProcessors",
+
+---
+PERFORMANCE ANALYSIS - Problem 10 vs Problem 9:
+
+## Key Differences:
+
+### Problem 9: Per-Thread Sum (Original)
+- Each thread accumulates sum locally in its context structure
+- Final aggregation happens after all threads complete
+- NO lock contention during file reading
+- Cache locality: Each thread's sum is in its own memory (GOOD)
+- Pattern: Local accumulation -> Sequential aggregation
+
+### Problem 10: Shared Sum with Atomics (New)
+- Single shared variable updated by all threads using atomic operations
+- Each thread accumulates locally, then updates shared sum ONCE
+- Atomic operations (compare-and-swap, add-with-exchange)
+- Lock-free: No mutex acquisition overhead
+- Cache behavior: Some potential false sharing on sharedSum variable
+- Pattern: Local accumulation -> Atomic update at end
+
+## Performance Expectations:
+
+### Which is Faster? Problem 9 (Per-Thread)
+**Reasoning:**
+1. **No Lock Contention**: Problem 9 has zero contention during file I/O
+2. **Cache Efficiency**: Each thread's local sum stays in its L1/L2 cache
+3. **Sequential Aggregation**: Single-threaded aggregation is very fast (just N additions)
+4. **Atomic Cost**: Problem 10 still pays for atomic operations at the end
+
+### Why Problem 9 is better:
+- The file I/O and data accumulation (99.9% of work) is completely parallel
+- Aggregation is negligible (N sums, typically < 10 additions)
+- Problem 10's atomic operations add latency even though contention is minimized
+
+### When Problem 10 Could Be Better:
+- Shorter processing time per thread (less local work)
+- Very large N (atomic updates become more efficient than sequential aggregation)
+- If lock-free behavior is the primary goal (not absolute speed)
+
+## Implementation Notes:
+
+**Problem 10 Uses:**
+- `AtomicExchangeAdd64()`: Lock-free atomic addition (hardware-level synchronization)
+- NOT using explicit MUTEX locks
+- NOT using spinlocks with busy-waiting
+- Purely atomic operations for synchronization
+
+**Synchronization Mechanism:**
+- Atomic instructions handle all synchronization
+- No kernel-level lock structures involved
+- Hardware ensures memory visibility across cores

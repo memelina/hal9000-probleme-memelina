@@ -81,6 +81,7 @@ static const COMMAND_DEFINITION COMMANDS[] =
     { "displaymutex", "Displays all mutexes and waiting threads", (PFUNC_GenericCommand) CmdDisplayMutex, 0, 0},
     { "testcondvars", "Tests conditional variables with producer-consumer pattern", (PFUNC_GenericCommand) CmdTestCondVar, 0, 0},
     { "calculatesum", "$N $FILE\n\tCalculates sum of bytes in file using N threads\n\t$N number of threads\n\t$FILE path to file", (PFUNC_GenericCommand) CmdCalculateSum, 2, 2},
+    { "calculatesumshared", "$N $FILE\n\tCalculates sum using shared variable with atomic operations\n\t$N number of threads\n\t$FILE path to file", (PFUNC_GenericCommand) CmdCalculateSumShared, 2, 2},
     { "run", "$TEST [$NO_OF_THREADS]\n\tRuns the $TEST specified"
              "\n\t$NO_OF_THREADS the number of threads for running the test,"
              "if the number is not specified then it will run on 2 * NumberOfProcessors",
