@@ -99,6 +99,9 @@ void
     IN          QWORD       NumberOfParameters
     )
 {
+    UNREFERENCED_PARAMETER(NumberOfParameters);
+    
+    // Original implementation - uncommented for Problem 7
     PTHREAD pProducer;
     PTHREAD pConsumer;
     STATUS status;

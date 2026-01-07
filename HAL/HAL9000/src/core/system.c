@@ -322,8 +322,8 @@ MSVC_WARNING_SUPPRESS(28039)
     SmpWakeupAps();
     LOGL("SmpWakeupAps completed\n");
 
-    // Hang all CPUs (Problem 8)
-    SmpHangAllCpus();
+    // Hang all CPUs (Problem 8) - DISABLED FOR NOW
+    // SmpHangAllCpus();
 
     // finish IOMU initialization
     status = IomuInitSystemAfterApWakeup();

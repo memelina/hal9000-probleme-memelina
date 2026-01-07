@@ -142,7 +142,5 @@ SmpNotifyCpuWakeup(
     void
     );
 
-void
-SmpHangAllCpus(
-    void
-    );
+// Problem 8 - DISABLED
+/* void SmpHangAllCpus(void); */

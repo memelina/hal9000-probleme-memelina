@@ -13,6 +13,7 @@
 #include "cmd_net_helper.h"
 #include "cmd_mutex_helper.h"
 #include "cmd_condvar_helper.h"
+#include "cmd_calculatesum_helper.h"
 #include "cmd_basic.h"
 #include "boot_module.h"
 #include "cal_annotate.h"
@@ -79,6 +80,7 @@ static const COMMAND_DEFINITION COMMANDS[] =
     { "threadinfo", "Displays thread statistics (total, ready, blocked)", (PFUNC_GenericCommand) CmdThreadInfo, 0, 0},
     { "displaymutex", "Displays all mutexes and waiting threads", (PFUNC_GenericCommand) CmdDisplayMutex, 0, 0},
     { "testcondvars", "Tests conditional variables with producer-consumer pattern", (PFUNC_GenericCommand) CmdTestCondVar, 0, 0},
+    { "calculatesum", "$N $FILE\n\tCalculates sum of bytes in file using N threads\n\t$N number of threads\n\t$FILE path to file", (PFUNC_GenericCommand) CmdCalculateSum, 2, 2},
     { "run", "$TEST [$NO_OF_THREADS]\n\tRuns the $TEST specified"
              "\n\t$NO_OF_THREADS the number of threads for running the test,"
              "if the number is not specified then it will run on 2 * NumberOfProcessors",
