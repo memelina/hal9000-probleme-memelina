@@ -34,5 +34,9 @@ typedef enum _SYSCALL_ID
     // System control
     SyscallIdDisableSyscalls,
 
-    SyscallIdReserved = SyscallIdDisableSyscalls + 1
+    // Global variables (inter-process communication)
+    SyscallIdSetGlobalVariable,
+    SyscallIdGetGlobalVariable,
+
+    SyscallIdReserved = SyscallIdGetGlobalVariable + 1
 } SYSCALL_ID;

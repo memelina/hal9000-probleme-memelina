@@ -18,6 +18,37 @@ extern void MS_ABI SyscallEntry();
 
 #define SYSCALL_IF_VERSION_KM       SYSCALL_IMPLEMENTED_IF_VERSION
 
+// Global variable management structures
+#define GLOBAL_VAR_MAX_NAME_LENGTH  256
+#define GLOBAL_VAR_MAX_VARIABLES    256
+
+typedef struct _GLOBAL_VARIABLE
+{
+    char            VarName[GLOBAL_VAR_MAX_NAME_LENGTH];
+    QWORD           Value;
+    LIST_ENTRY      ListEntry;
+} GLOBAL_VARIABLE, *PGLOBAL_VARIABLE;
+
+typedef struct _GLOBAL_VARIABLES_DATA
+{
+    LOCK            Lock;
+    LIST_ENTRY      VariableList;
+    DWORD           VariableCount;
+} GLOBAL_VARIABLES_DATA, *PGLOBAL_VARIABLES_DATA;
+
+static GLOBAL_VARIABLES_DATA g_GlobalVars = { 0 };
+
+void
+_SyscallPreinitGlobalVariables(
+    void
+    )
+{
+    LockInit(&g_GlobalVars.Lock);
+    LockSetName(&g_GlobalVars.Lock, "GlobalVars");
+    InitializeListHead(&g_GlobalVars.VariableList);
+    g_GlobalVars.VariableCount = 0;
+}
+
 void
 MS_ABI
 SyscallHandler(
@@ -116,6 +147,20 @@ SyscallHandler(
         case SyscallIdDisableSyscalls:
             status = SyscallDisableSyscalls((BOOLEAN)pSyscallParameters[0]);
             break;
+        case SyscallIdSetGlobalVariable:
+            status = SyscallSetGlobalVariable(
+                (char*)pSyscallParameters[0],
+                (DWORD)pSyscallParameters[1],
+                (QWORD)pSyscallParameters[2]
+            );
+            break;
+        case SyscallIdGetGlobalVariable:
+            status = SyscallGetGlobalVariable(
+                (char*)pSyscallParameters[0],
+                (DWORD)pSyscallParameters[1],
+                (PQWORD)pSyscallParameters[2]
+            );
+            break;
         // STUDENT TODO: implement the rest of the syscalls 
         default:
             LOG_ERROR("Unimplemented syscall called from User-space!\n");
@@ -139,7 +184,7 @@ SyscallPreinitSystem(
     void
     )
 {
-
+    _SyscallPreinitGlobalVariables();
 }
 
 STATUS
@@ -399,6 +444,192 @@ SyscallDisableSyscalls(
     }
 
     return STATUS_SUCCESS;
+}
+
+STATUS
+SyscallSetGlobalVariable(
+    IN_READS_Z(VarLength)           char*   VariableName,
+    IN                              DWORD   VarLength,
+    IN                              QWORD   Value
+    )
+{
+    PPROCESS pProcess;
+    INTR_STATE oldState;
+    PGLOBAL_VARIABLE pVar = NULL;
+    PLIST_ENTRY pEntry = NULL;
+    STATUS status = STATUS_SUCCESS;
+
+    // Validate parameters
+    if (VariableName == NULL)
+    {
+        LOG_ERROR("SyscallSetGlobalVariable: VariableName is NULL\n");
+        return STATUS_INVALID_PARAMETER1;
+    }
+
+    if (VarLength == 0 || VarLength > GLOBAL_VAR_MAX_NAME_LENGTH)
+    {
+        LOG_ERROR("SyscallSetGlobalVariable: Invalid VarLength %u\n", VarLength);
+        return STATUS_INVALID_PARAMETER2;
+    }
+
+    pProcess = GetCurrentProcess();
+    if (pProcess == NULL)
+    {
+        LOG_ERROR("SyscallSetGlobalVariable: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Validate that the variable name is in user-mode address space
+    status = MmuIsBufferValid((PVOID)VariableName, VarLength, PAGE_RIGHTS_READ, pProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallSetGlobalVariable: VariableName buffer validation failed\n");
+        return status;
+    }
+
+    LockAcquire(&g_GlobalVars.Lock, &oldState);
+
+    __try
+    {
+        // Search for existing variable with same name
+        for (pEntry = g_GlobalVars.VariableList.Flink;
+             pEntry != &g_GlobalVars.VariableList;
+             pEntry = pEntry->Flink)
+        {
+            pVar = CONTAINING_RECORD(pEntry, GLOBAL_VARIABLE, ListEntry);
+            
+            if (strcmp(pVar->VarName, VariableName) == 0)
+            {
+                // Found existing variable, update its value
+                pVar->Value = Value;
+                LOG_TRACE_USERMODE("SyscallSetGlobalVariable: Updated variable '%s' to 0x%llX\n", 
+                                   VariableName, Value);
+                __leave;
+            }
+        }
+
+        // Variable doesn't exist, check if we can add a new one
+        if (g_GlobalVars.VariableCount >= GLOBAL_VAR_MAX_VARIABLES)
+        {
+            LOG_ERROR("SyscallSetGlobalVariable: Maximum number of global variables reached\n");
+            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
+
+        // Allocate new variable entry
+        pVar = (PGLOBAL_VARIABLE)ExAllocatePoolWithTag(PoolAllocateZeroMemory, 
+                                                       sizeof(GLOBAL_VARIABLE), 
+                                                       HEAP_TAG_GLOBAL_VAR, 
+                                                       0);
+        if (pVar == NULL)
+        {
+            LOG_ERROR("SyscallSetGlobalVariable: Failed to allocate memory for new variable\n");
+            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
+            __leave;
+        }
+
+        // Copy variable name
+        strncpy(pVar->VarName, VariableName, GLOBAL_VAR_MAX_NAME_LENGTH - 1);
+        pVar->VarName[GLOBAL_VAR_MAX_NAME_LENGTH - 1] = '\0';
+        pVar->Value = Value;
+
+        // Add to list
+        InsertTailList(&g_GlobalVars.VariableList, &pVar->ListEntry);
+        g_GlobalVars.VariableCount++;
+
+        LOG_TRACE_USERMODE("SyscallSetGlobalVariable: Created new variable '%s' with value 0x%llX\n",
+                           VariableName, Value);
+    }
+    __finally
+    {
+        LockRelease(&g_GlobalVars.Lock, oldState);
+    }
+
+    return status;
+}
+
+STATUS
+SyscallGetGlobalVariable(
+    IN_READS_Z(VarLength)           char*   VariableName,
+    IN                              DWORD   VarLength,
+    OUT                             PQWORD  Value
+    )
+{
+    PPROCESS pProcess;
+    INTR_STATE oldState;
+    PGLOBAL_VARIABLE pVar = NULL;
+    PLIST_ENTRY pEntry = NULL;
+    STATUS status = STATUS_ELEMENT_NOT_FOUND;
+
+    // Validate parameters
+    if (VariableName == NULL)
+    {
+        LOG_ERROR("SyscallGetGlobalVariable: VariableName is NULL\n");
+        return STATUS_INVALID_PARAMETER1;
+    }
+
+    if (VarLength == 0 || VarLength > GLOBAL_VAR_MAX_NAME_LENGTH)
+    {
+        LOG_ERROR("SyscallGetGlobalVariable: Invalid VarLength %u\n", VarLength);
+        return STATUS_INVALID_PARAMETER2;
+    }
+
+    if (Value == NULL)
+    {
+        LOG_ERROR("SyscallGetGlobalVariable: Value pointer is NULL\n");
+        return STATUS_INVALID_PARAMETER3;
+    }
+
+    pProcess = GetCurrentProcess();
+    if (pProcess == NULL)
+    {
+        LOG_ERROR("SyscallGetGlobalVariable: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Validate that the variable name is in user-mode address space
+    status = MmuIsBufferValid((PVOID)VariableName, VarLength, PAGE_RIGHTS_READ, pProcess);
+
+    // Validate that the value pointer is in user-mode address space and writable
+    status = MmuIsBufferValid(Value, sizeof(QWORD), PAGE_RIGHTS_WRITE, pProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallGetGlobalVariable: Value buffer validation failed\n");
+        return status;
+    }
+
+    LockAcquire(&g_GlobalVars.Lock, &oldState);
+
+    __try
+    {
+        // Search for variable with matching name (case-sensitive)
+        for (pEntry = g_GlobalVars.VariableList.Flink;
+             pEntry != &g_GlobalVars.VariableList;
+             pEntry = pEntry->Flink)
+        {
+            pVar = CONTAINING_RECORD(pEntry, GLOBAL_VARIABLE, ListEntry);
+            
+            if (strcmp(pVar->VarName, VariableName) == 0)
+            {
+                // Found the variable, copy its value
+                *Value = pVar->Value;
+                status = STATUS_SUCCESS;
+                LOG_TRACE_USERMODE("SyscallGetGlobalVariable: Found variable '%s' with value 0x%llX\n",
+                                   VariableName, pVar->Value);
+                __leave;
+            }
+        }
+
+        // Variable not found
+        status = STATUS_ELEMENT_NOT_FOUND;
+        LOG_TRACE_USERMODE("SyscallGetGlobalVariable: Variable '%s' not found\n", VariableName);
+    }
+    __finally
+    {
+        LockRelease(&g_GlobalVars.Lock, oldState);
+    }
+
+    return status;
 }
 
 STATUS

@@ -217,3 +217,25 @@ SyscallDisableSyscalls(
 {
     return SyscallEntry(SyscallIdDisableSyscalls, Disable, 0, 0, 0, 0);
 }
+
+// SyscallIdSetGlobalVariable
+STATUS
+SyscallSetGlobalVariable(
+    IN_READS_Z(VarLength)           char*   VariableName,
+    IN                              DWORD   VarLength,
+    IN                              QWORD   Value
+    )
+{
+    return SyscallEntry(SyscallIdSetGlobalVariable, VariableName, VarLength, Value, 0, 0);
+}
+
+// SyscallIdGetGlobalVariable
+STATUS
+SyscallGetGlobalVariable(
+    IN_READS_Z(VarLength)           char*   VariableName,
+    IN                              DWORD   VarLength,
+    OUT                             PQWORD  Value
+    )
+{
+    return SyscallEntry(SyscallIdGetGlobalVariable, VariableName, VarLength, Value, 0, 0);
+}

@@ -340,3 +340,45 @@ STATUS
 SyscallDisableSyscalls(
     IN          BOOLEAN     Disable
     );
+
+// SyscallIdSetGlobalVariable
+//******************************************************************************
+// Function:     SyscallSetGlobalVariable
+// Description:  Sets a global variable accessible to all processes. If a
+//               variable with the same name already exists, its value is
+//               updated. Variable names are case-sensitive.
+// Returns:      STATUS - STATUS_SUCCESS on success
+//               STATUS_INVALID_PARAMETER if VariableName is NULL
+//               STATUS_INVALID_PARAMETER if VarLength is 0
+//               STATUS_HEAP_INSUFFICIENT_RESOURCES on memory allocation failure
+// Parameter:    IN_READS_Z(VarLength) char* VariableName - name of the variable
+// Parameter:    IN DWORD VarLength - length of variable name including null terminator
+// Parameter:    IN QWORD Value - value to store
+//******************************************************************************
+STATUS
+SyscallSetGlobalVariable(
+    IN_READS_Z(VarLength)           char*   VariableName,
+    IN                              DWORD   VarLength,
+    IN                              QWORD   Value
+    );
+
+// SyscallIdGetGlobalVariable
+//******************************************************************************
+// Function:     SyscallGetGlobalVariable
+// Description:  Gets the value of a global variable. Variable names are
+//               case-sensitive. Returns STATUS_ELEMENT_NOT_FOUND if the variable
+//               does not exist.
+// Returns:      STATUS - STATUS_SUCCESS on success with value set
+//               STATUS_INVALID_PARAMETER if VariableName is NULL
+//               STATUS_INVALID_PARAMETER if VarLength is 0 or Value is NULL
+//               STATUS_ELEMENT_NOT_FOUND if variable does not exist
+// Parameter:    IN_READS_Z(VarLength) char* VariableName - name of the variable
+// Parameter:    IN DWORD VarLength - length of variable name including null terminator
+// Parameter:    OUT PQWORD Value - pointer to receive the value
+//******************************************************************************
+STATUS
+SyscallGetGlobalVariable(
+    IN_READS_Z(VarLength)           char*   VariableName,
+    IN                              DWORD   VarLength,
+    OUT                             PQWORD  Value
+    );

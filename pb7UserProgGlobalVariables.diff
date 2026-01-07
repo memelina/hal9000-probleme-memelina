@@ -1,0 +1,387 @@
+diff --git a/HAL/HAL9000/src/usermode/syscall.c b/HAL/HAL9000/src/usermode/syscall.c
+index d5453f1..dc8ed04 100644
+--- a/HAL/HAL9000/src/usermode/syscall.c
++++ b/HAL/HAL9000/src/usermode/syscall.c
+@@ -18,6 +18,37 @@ extern void MS_ABI SyscallEntry();
+ 
+ #define SYSCALL_IF_VERSION_KM       SYSCALL_IMPLEMENTED_IF_VERSION
+ 
++// Global variable management structures
++#define GLOBAL_VAR_MAX_NAME_LENGTH  256
++#define GLOBAL_VAR_MAX_VARIABLES    256
++
++typedef struct _GLOBAL_VARIABLE
++{
++    char            VarName[GLOBAL_VAR_MAX_NAME_LENGTH];
++    QWORD           Value;
++    LIST_ENTRY      ListEntry;
++} GLOBAL_VARIABLE, *PGLOBAL_VARIABLE;
++
++typedef struct _GLOBAL_VARIABLES_DATA
++{
++    LOCK            Lock;
++    LIST_ENTRY      VariableList;
++    DWORD           VariableCount;
++} GLOBAL_VARIABLES_DATA, *PGLOBAL_VARIABLES_DATA;
++
++static GLOBAL_VARIABLES_DATA g_GlobalVars = { 0 };
++
++void
++_SyscallPreinitGlobalVariables(
++    void
++    )
++{
++    LockInit(&g_GlobalVars.Lock);
++    LockSetName(&g_GlobalVars.Lock, "GlobalVars");
++    InitializeListHead(&g_GlobalVars.VariableList);
++    g_GlobalVars.VariableCount = 0;
++}
++
+ void
+ MS_ABI
+ SyscallHandler(
+@@ -116,6 +147,20 @@ SyscallHandler(
+         case SyscallIdDisableSyscalls:
+             status = SyscallDisableSyscalls((BOOLEAN)pSyscallParameters[0]);
+             break;
++        case SyscallIdSetGlobalVariable:
++            status = SyscallSetGlobalVariable(
++                (char*)pSyscallParameters[0],
++                (DWORD)pSyscallParameters[1],
++                (QWORD)pSyscallParameters[2]
++            );
++            break;
++        case SyscallIdGetGlobalVariable:
++            status = SyscallGetGlobalVariable(
++                (char*)pSyscallParameters[0],
++                (DWORD)pSyscallParameters[1],
++                (PQWORD)pSyscallParameters[2]
++            );
++            break;
+         // STUDENT TODO: implement the rest of the syscalls 
+         default:
+             LOG_ERROR("Unimplemented syscall called from User-space!\n");
+@@ -139,7 +184,7 @@ SyscallPreinitSystem(
+     void
+     )
+ {
+-
++    _SyscallPreinitGlobalVariables();
+ }
+ 
+ STATUS
+@@ -401,6 +446,192 @@ SyscallDisableSyscalls(
+     return STATUS_SUCCESS;
+ }
+ 
++STATUS
++SyscallSetGlobalVariable(
++    IN_READS_Z(VarLength)           char*   VariableName,
++    IN                              DWORD   VarLength,
++    IN                              QWORD   Value
++    )
++{
++    PPROCESS pProcess;
++    INTR_STATE oldState;
++    PGLOBAL_VARIABLE pVar = NULL;
++    PLIST_ENTRY pEntry = NULL;
++    STATUS status = STATUS_SUCCESS;
++
++    // Validate parameters
++    if (VariableName == NULL)
++    {
++        LOG_ERROR("SyscallSetGlobalVariable: VariableName is NULL\n");
++        return STATUS_INVALID_PARAMETER1;
++    }
++
++    if (VarLength == 0 || VarLength > GLOBAL_VAR_MAX_NAME_LENGTH)
++    {
++        LOG_ERROR("SyscallSetGlobalVariable: Invalid VarLength %u\n", VarLength);
++        return STATUS_INVALID_PARAMETER2;
++    }
++
++    pProcess = GetCurrentProcess();
++    if (pProcess == NULL)
++    {
++        LOG_ERROR("SyscallSetGlobalVariable: Failed to get current process\n");
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    // Validate that the variable name is in user-mode address space
++    status = MmuIsBufferValid((PVOID)VariableName, VarLength, PAGE_RIGHTS_READ, pProcess);
++    if (!SUCCEEDED(status))
++    {
++        LOG_ERROR("SyscallSetGlobalVariable: VariableName buffer validation failed\n");
++        return status;
++    }
++
++    LockAcquire(&g_GlobalVars.Lock, &oldState);
++
++    __try
++    {
++        // Search for existing variable with same name
++        for (pEntry = g_GlobalVars.VariableList.Flink;
++             pEntry != &g_GlobalVars.VariableList;
++             pEntry = pEntry->Flink)
++        {
++            pVar = CONTAINING_RECORD(pEntry, GLOBAL_VARIABLE, ListEntry);
++            
++            if (strcmp(pVar->VarName, VariableName) == 0)
++            {
++                // Found existing variable, update its value
++                pVar->Value = Value;
++                LOG_TRACE_USERMODE("SyscallSetGlobalVariable: Updated variable '%s' to 0x%llX\n", 
++                                   VariableName, Value);
++                __leave;
++            }
++        }
++
++        // Variable doesn't exist, check if we can add a new one
++        if (g_GlobalVars.VariableCount >= GLOBAL_VAR_MAX_VARIABLES)
++        {
++            LOG_ERROR("SyscallSetGlobalVariable: Maximum number of global variables reached\n");
++            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
++            __leave;
++        }
++
++        // Allocate new variable entry
++        pVar = (PGLOBAL_VARIABLE)ExAllocatePoolWithTag(PoolAllocateZeroMemory, 
++                                                       sizeof(GLOBAL_VARIABLE), 
++                                                       HEAP_TAG_GLOBAL_VAR, 
++                                                       0);
++        if (pVar == NULL)
++        {
++            LOG_ERROR("SyscallSetGlobalVariable: Failed to allocate memory for new variable\n");
++            status = STATUS_HEAP_INSUFFICIENT_RESOURCES;
++            __leave;
++        }
++
++        // Copy variable name
++        strncpy(pVar->VarName, VariableName, GLOBAL_VAR_MAX_NAME_LENGTH - 1);
++        pVar->VarName[GLOBAL_VAR_MAX_NAME_LENGTH - 1] = '\0';
++        pVar->Value = Value;
++
++        // Add to list
++        InsertTailList(&g_GlobalVars.VariableList, &pVar->ListEntry);
++        g_GlobalVars.VariableCount++;
++
++        LOG_TRACE_USERMODE("SyscallSetGlobalVariable: Created new variable '%s' with value 0x%llX\n",
++                           VariableName, Value);
++    }
++    __finally
++    {
++        LockRelease(&g_GlobalVars.Lock, oldState);
++    }
++
++    return status;
++}
++
++STATUS
++SyscallGetGlobalVariable(
++    IN_READS_Z(VarLength)           char*   VariableName,
++    IN                              DWORD   VarLength,
++    OUT                             PQWORD  Value
++    )
++{
++    PPROCESS pProcess;
++    INTR_STATE oldState;
++    PGLOBAL_VARIABLE pVar = NULL;
++    PLIST_ENTRY pEntry = NULL;
++    STATUS status = STATUS_ELEMENT_NOT_FOUND;
++
++    // Validate parameters
++    if (VariableName == NULL)
++    {
++        LOG_ERROR("SyscallGetGlobalVariable: VariableName is NULL\n");
++        return STATUS_INVALID_PARAMETER1;
++    }
++
++    if (VarLength == 0 || VarLength > GLOBAL_VAR_MAX_NAME_LENGTH)
++    {
++        LOG_ERROR("SyscallGetGlobalVariable: Invalid VarLength %u\n", VarLength);
++        return STATUS_INVALID_PARAMETER2;
++    }
++
++    if (Value == NULL)
++    {
++        LOG_ERROR("SyscallGetGlobalVariable: Value pointer is NULL\n");
++        return STATUS_INVALID_PARAMETER3;
++    }
++
++    pProcess = GetCurrentProcess();
++    if (pProcess == NULL)
++    {
++        LOG_ERROR("SyscallGetGlobalVariable: Failed to get current process\n");
++        return STATUS_UNSUCCESSFUL;
++    }
++
++    // Validate that the variable name is in user-mode address space
++    status = MmuIsBufferValid((PVOID)VariableName, VarLength, PAGE_RIGHTS_READ, pProcess);
++
++    // Validate that the value pointer is in user-mode address space and writable
++    status = MmuIsBufferValid(Value, sizeof(QWORD), PAGE_RIGHTS_WRITE, pProcess);
++    if (!SUCCEEDED(status))
++    {
++        LOG_ERROR("SyscallGetGlobalVariable: Value buffer validation failed\n");
++        return status;
++    }
++
++    LockAcquire(&g_GlobalVars.Lock, &oldState);
++
++    __try
++    {
++        // Search for variable with matching name (case-sensitive)
++        for (pEntry = g_GlobalVars.VariableList.Flink;
++             pEntry != &g_GlobalVars.VariableList;
++             pEntry = pEntry->Flink)
++        {
++            pVar = CONTAINING_RECORD(pEntry, GLOBAL_VARIABLE, ListEntry);
++            
++            if (strcmp(pVar->VarName, VariableName) == 0)
++            {
++                // Found the variable, copy its value
++                *Value = pVar->Value;
++                status = STATUS_SUCCESS;
++                LOG_TRACE_USERMODE("SyscallGetGlobalVariable: Found variable '%s' with value 0x%llX\n",
++                                   VariableName, pVar->Value);
++                __leave;
++            }
++        }
++
++        // Variable not found
++        status = STATUS_ELEMENT_NOT_FOUND;
++        LOG_TRACE_USERMODE("SyscallGetGlobalVariable: Variable '%s' not found\n", VariableName);
++    }
++    __finally
++    {
++        LockRelease(&g_GlobalVars.Lock, oldState);
++    }
++
++    return status;
++}
++
+ STATUS
+ SyscallProcessCreate(
+     IN_READS_Z(PathLength)
+diff --git a/HAL/Shared/common/syscall_func.h b/HAL/Shared/common/syscall_func.h
+index dc53c7f..b26a0cb 100644
+--- a/HAL/Shared/common/syscall_func.h
++++ b/HAL/Shared/common/syscall_func.h
+@@ -339,4 +339,46 @@ SyscallMemset(
+ STATUS
+ SyscallDisableSyscalls(
+     IN          BOOLEAN     Disable
++    );
++
++// SyscallIdSetGlobalVariable
++//******************************************************************************
++// Function:     SyscallSetGlobalVariable
++// Description:  Sets a global variable accessible to all processes. If a
++//               variable with the same name already exists, its value is
++//               updated. Variable names are case-sensitive.
++// Returns:      STATUS - STATUS_SUCCESS on success
++//               STATUS_INVALID_PARAMETER if VariableName is NULL
++//               STATUS_INVALID_PARAMETER if VarLength is 0
++//               STATUS_HEAP_INSUFFICIENT_RESOURCES on memory allocation failure
++// Parameter:    IN_READS_Z(VarLength) char* VariableName - name of the variable
++// Parameter:    IN DWORD VarLength - length of variable name including null terminator
++// Parameter:    IN QWORD Value - value to store
++//******************************************************************************
++STATUS
++SyscallSetGlobalVariable(
++    IN_READS_Z(VarLength)           char*   VariableName,
++    IN                              DWORD   VarLength,
++    IN                              QWORD   Value
++    );
++
++// SyscallIdGetGlobalVariable
++//******************************************************************************
++// Function:     SyscallGetGlobalVariable
++// Description:  Gets the value of a global variable. Variable names are
++//               case-sensitive. Returns STATUS_ELEMENT_NOT_FOUND if the variable
++//               does not exist.
++// Returns:      STATUS - STATUS_SUCCESS on success with value set
++//               STATUS_INVALID_PARAMETER if VariableName is NULL
++//               STATUS_INVALID_PARAMETER if VarLength is 0 or Value is NULL
++//               STATUS_ELEMENT_NOT_FOUND if variable does not exist
++// Parameter:    IN_READS_Z(VarLength) char* VariableName - name of the variable
++// Parameter:    IN DWORD VarLength - length of variable name including null terminator
++// Parameter:    OUT PQWORD Value - pointer to receive the value
++//******************************************************************************
++STATUS
++SyscallGetGlobalVariable(
++    IN_READS_Z(VarLength)           char*   VariableName,
++    IN                              DWORD   VarLength,
++    OUT                             PQWORD  Value
+     );
+\ No newline at end of file
+diff --git a/HAL/Shared/common/syscall_no.h b/HAL/Shared/common/syscall_no.h
+index 9bda4d8..a51e6f9 100644
+--- a/HAL/Shared/common/syscall_no.h
++++ b/HAL/Shared/common/syscall_no.h
+@@ -34,5 +34,9 @@ typedef enum _SYSCALL_ID
+     // System control
+     SyscallIdDisableSyscalls,
+ 
+-    SyscallIdReserved = SyscallIdDisableSyscalls + 1
++    // Global variables (inter-process communication)
++    SyscallIdSetGlobalVariable,
++    SyscallIdGetGlobalVariable,
++
++    SyscallIdReserved = SyscallIdGetGlobalVariable + 1
+ } SYSCALL_ID;
+diff --git a/HAL/Shared/kernel/heap_tags.h b/HAL/Shared/kernel/heap_tags.h
+index c6075a8..f2cf2ae 100644
+--- a/HAL/Shared/kernel/heap_tags.h
++++ b/HAL/Shared/kernel/heap_tags.h
+@@ -32,4 +32,5 @@
+ #define HEAP_PORT_TAG                   ':TRP'
+ #define HEAP_EXECUTIVE_TAG              ':XE '
+ #define HEAP_PROCESS_TAG                ':CRP'
+-#define HEAP_BOOT_TAG                   'TOOB'
+\ No newline at end of file
++#define HEAP_BOOT_TAG                   'TOOB'
++#define HEAP_TAG_GLOBAL_VAR             ':RVG'
+\ No newline at end of file
+diff --git a/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt b/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
+index 2fc7523..d8fb493 100644
+--- a/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
++++ b/HAL/User-mode/Applications/Tests/UserProg/CMakeLists.txt
+@@ -3,3 +3,4 @@ cmake_minimum_required(VERSION 3.28.3 FATAL_ERROR)
+ add_subdirectory(Arguments)
+ add_subdirectory(BadActions)
+ add_subdirectory(DisableSyscallsTest)
++add_subdirectory(GlobalVariableTest)
+\ No newline at end of file
+diff --git a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+index ef013ab..9524550 100644
+--- a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
++++ b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+@@ -216,4 +216,26 @@ SyscallDisableSyscalls(
+     )
+ {
+     return SyscallEntry(SyscallIdDisableSyscalls, Disable, 0, 0, 0, 0);
++}
++
++// SyscallIdSetGlobalVariable
++STATUS
++SyscallSetGlobalVariable(
++    IN_READS_Z(VarLength)           char*   VariableName,
++    IN                              DWORD   VarLength,
++    IN                              QWORD   Value
++    )
++{
++    return SyscallEntry(SyscallIdSetGlobalVariable, VariableName, VarLength, Value, 0, 0);
++}
++
++// SyscallIdGetGlobalVariable
++STATUS
++SyscallGetGlobalVariable(
++    IN_READS_Z(VarLength)           char*   VariableName,
++    IN                              DWORD   VarLength,
++    OUT                             PQWORD  Value
++    )
++{
++    return SyscallEntry(SyscallIdGetGlobalVariable, VariableName, VarLength, Value, 0, 0);
+ }
+\ No newline at end of file
