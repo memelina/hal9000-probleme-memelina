@@ -50,22 +50,8 @@ WARNING_PUSH
 
 // warning C4201: nonstandard extension used: nameless struct/union
 MSVC_WARNING_DISABLE(4201)
-typedef union _PAGE_FAULT_ERR_CODE
-{
-    struct
-    {
-        DWORD                       Present     :  1;
-        DWORD                       Write       :  1;
-        DWORD                       Usermode    :  1;
-        DWORD                       RsvdBit     :  1;
-        DWORD                       Execution   :  1;
-        DWORD                       Pk          :  1;
-        DWORD                       __Reserved0 : 10;
-        DWORD                       Sgx         :  1;
-        DWORD                       __Reserved1 : 15;
-    };
-    DWORD                           Raw;
-} PAGE_FAULT_ERR_CODE, *PPAGE_FAULT_ERR_CODE;
+// PAGE_FAULT_ERR_CODE structure is now defined in mmu.h header file
+
 STATIC_ASSERT( sizeof(PAGE_FAULT_ERR_CODE) == sizeof(DWORD));
 
 WARNING_POP

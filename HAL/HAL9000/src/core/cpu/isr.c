@@ -113,11 +113,49 @@ _IsrExceptionHandler(
     if (ExceptionPageFault == InterruptIndex)
     {
         PVOID pfAddr;
+        PAGE_FAULT_ERR_CODE pfErrCode;
+        const char* accessTypeStr = "";
+        const char* processName = NULL;
 
         ASSERT(ErrorCodeAvailable);
 
         pfAddr = (PVOID) AsmReadCr2();
-        LOG_TRACE_EXCEPTION("#PF address: 0x%X\n", pfAddr);
+        pfErrCode.Raw = errorCode;
+
+        // Decode access rights from error code
+        if (pfErrCode.Execution)
+        {
+            accessTypeStr = "EXECUTE";
+        }
+        else if (pfErrCode.Write)
+        {
+            accessTypeStr = "WRITE";
+        }
+        else
+        {
+            accessTypeStr = "READ";
+        }
+
+        // Log page fault with address and access rights
+        if (pfErrCode.Usermode)
+        {
+            // User-mode page fault - include process information
+            processName = ProcessGetName(NULL);
+            LOG_TRACE_EXCEPTION("#PF (User-Mode): Address=0x%llX, Access=%s, Process=%s, ErrorCode=0x%X\n",
+                                (QWORD)pfAddr,
+                                accessTypeStr,
+                                (processName != NULL) ? processName : "<unknown>",
+                                errorCode);
+        }
+        else
+        {
+            // Kernel-mode page fault
+            LOG_TRACE_EXCEPTION("#PF (Kernel-Mode): Address=0x%llX, Access=%s, ErrorCode=0x%X\n",
+                                (QWORD)pfAddr,
+                                accessTypeStr,
+                                errorCode);
+        }
+
         exceptionHandled = MmuSolvePageFault(pfAddr, errorCode );
         if (!exceptionHandled)
         {
@@ -135,9 +173,11 @@ _IsrExceptionHandler(
                     // memory accessed is directly below the stack (in the unmapped stack guard area)
                     LOG_ERROR("Stack overflow\n"
                               "Stack in range [0x%X, 0x%X]\n"
-                              "#PF is at 0x%X\n",
+                              "#PF is at 0x%llX\n"
+                              "Process: %s\n",
                               pStackBottom, pCpu->StackTop,
-                              pfAddr
+                              (QWORD)pfAddr,
+                              (processName != NULL) ? processName : "<unknown>"
                               );
                 }
             }

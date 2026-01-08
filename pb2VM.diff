@@ -1,0 +1,146 @@
+diff --git a/HAL/HAL9000/headers/core/memory/mmu.h b/HAL/HAL9000/headers/core/memory/mmu.h
+index 9ac292f..e57ba48 100644
+--- a/HAL/HAL9000/headers/core/memory/mmu.h
++++ b/HAL/HAL9000/headers/core/memory/mmu.h
+@@ -6,6 +6,24 @@
+ typedef struct _PROCESS* PPROCESS;
+ typedef struct _PE_NT_HEADER_INFO *PPE_NT_HEADER_INFO;
+ 
++// Page Fault Error Code structure for decoding page fault error codes
++typedef union _PAGE_FAULT_ERR_CODE
++{
++    struct
++    {
++        DWORD                       Present     :  1;
++        DWORD                       Write       :  1;
++        DWORD                       Usermode    :  1;
++        DWORD                       RsvdBit     :  1;
++        DWORD                       Execution   :  1;
++        DWORD                       Pk          :  1;
++        DWORD                       __Reserved0 : 10;
++        DWORD                       Sgx         :  1;
++        DWORD                       __Reserved1 : 15;
++    };
++    DWORD                           Raw;
++} PAGE_FAULT_ERR_CODE, *PPAGE_FAULT_ERR_CODE;
++
+ /// TODO: Move BasePhysicalAddress and KernelSpace outside protected region
+ typedef struct _PAGING_DATA
+ {
+diff --git a/HAL/HAL9000/src/core/cpu/isr.c b/HAL/HAL9000/src/core/cpu/isr.c
+index 6b8662b..5ef2474 100644
+--- a/HAL/HAL9000/src/core/cpu/isr.c
++++ b/HAL/HAL9000/src/core/cpu/isr.c
+@@ -113,11 +113,49 @@ _IsrExceptionHandler(
+     if (ExceptionPageFault == InterruptIndex)
+     {
+         PVOID pfAddr;
++        PAGE_FAULT_ERR_CODE pfErrCode;
++        const char* accessTypeStr = "";
++        const char* processName = NULL;
+ 
+         ASSERT(ErrorCodeAvailable);
+ 
+         pfAddr = (PVOID) AsmReadCr2();
+-        LOG_TRACE_EXCEPTION("#PF address: 0x%X\n", pfAddr);
++        pfErrCode.Raw = errorCode;
++
++        // Decode access rights from error code
++        if (pfErrCode.Execution)
++        {
++            accessTypeStr = "EXECUTE";
++        }
++        else if (pfErrCode.Write)
++        {
++            accessTypeStr = "WRITE";
++        }
++        else
++        {
++            accessTypeStr = "READ";
++        }
++
++        // Log page fault with address and access rights
++        if (pfErrCode.Usermode)
++        {
++            // User-mode page fault - include process information
++            processName = ProcessGetName(NULL);
++            LOG_TRACE_EXCEPTION("#PF (User-Mode): Address=0x%llX, Access=%s, Process=%s, ErrorCode=0x%X\n",
++                                (QWORD)pfAddr,
++                                accessTypeStr,
++                                (processName != NULL) ? processName : "<unknown>",
++                                errorCode);
++        }
++        else
++        {
++            // Kernel-mode page fault
++            LOG_TRACE_EXCEPTION("#PF (Kernel-Mode): Address=0x%llX, Access=%s, ErrorCode=0x%X\n",
++                                (QWORD)pfAddr,
++                                accessTypeStr,
++                                errorCode);
++        }
++
+         exceptionHandled = MmuSolvePageFault(pfAddr, errorCode );
+         if (!exceptionHandled)
+         {
+@@ -135,9 +173,11 @@ _IsrExceptionHandler(
+                     // memory accessed is directly below the stack (in the unmapped stack guard area)
+                     LOG_ERROR("Stack overflow\n"
+                               "Stack in range [0x%X, 0x%X]\n"
+-                              "#PF is at 0x%X\n",
++                              "#PF is at 0x%llX\n"
++                              "Process: %s\n",
+                               pStackBottom, pCpu->StackTop,
+-                              pfAddr
++                              (QWORD)pfAddr,
++                              (processName != NULL) ? processName : "<unknown>"
+                               );
+                 }
+             }
+diff --git a/HAL/HAL9000/src/core/memory/mmu.c b/HAL/HAL9000/src/core/memory/mmu.c
+index 38e79a5..98fe83a 100644
+--- a/HAL/HAL9000/src/core/memory/mmu.c
++++ b/HAL/HAL9000/src/core/memory/mmu.c
+@@ -50,22 +50,8 @@ WARNING_PUSH
+ 
+ // warning C4201: nonstandard extension used: nameless struct/union
+ MSVC_WARNING_DISABLE(4201)
+-typedef union _PAGE_FAULT_ERR_CODE
+-{
+-    struct
+-    {
+-        DWORD                       Present     :  1;
+-        DWORD                       Write       :  1;
+-        DWORD                       Usermode    :  1;
+-        DWORD                       RsvdBit     :  1;
+-        DWORD                       Execution   :  1;
+-        DWORD                       Pk          :  1;
+-        DWORD                       __Reserved0 : 10;
+-        DWORD                       Sgx         :  1;
+-        DWORD                       __Reserved1 : 15;
+-    };
+-    DWORD                           Raw;
+-} PAGE_FAULT_ERR_CODE, *PPAGE_FAULT_ERR_CODE;
++// PAGE_FAULT_ERR_CODE structure is now defined in mmu.h header file
++
+ STATIC_ASSERT( sizeof(PAGE_FAULT_ERR_CODE) == sizeof(DWORD));
+ 
+ WARNING_POP
+diff --git a/HAL/HAL9000/src/core/memory/pmm.c b/HAL/HAL9000/src/core/memory/pmm.c
+index 8298e2b..46ad6ec 100644
+--- a/HAL/HAL9000/src/core/memory/pmm.c
++++ b/HAL/HAL9000/src/core/memory/pmm.c
+@@ -183,7 +183,13 @@ PmmReserveMemoryEx(
+ 
+     LockRelease( &m_pmmData.AllocationLock, oldState);
+ 
+-    return (PHYSICAL_ADDRESS) ( (QWORD) idx * PAGE_SIZE );
++    PHYSICAL_ADDRESS resultAddr = (PHYSICAL_ADDRESS) ( (QWORD) idx * PAGE_SIZE );
++    PHYSICAL_ADDRESS endAddr = resultAddr + (QWORD)NoOfFrames * PAGE_SIZE - 1;
++    
++    // Log the allocated physical range
++    LOG("Physical range allocated: (0x%llX - 0x%llX)!\n", resultAddr, endAddr);
++
++    return resultAddr;
+ }
+ 
+ void

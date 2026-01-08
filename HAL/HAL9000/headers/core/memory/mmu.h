@@ -6,6 +6,24 @@
 typedef struct _PROCESS* PPROCESS;
 typedef struct _PE_NT_HEADER_INFO *PPE_NT_HEADER_INFO;
 
+// Page Fault Error Code structure for decoding page fault error codes
+typedef union _PAGE_FAULT_ERR_CODE
+{
+    struct
+    {
+        DWORD                       Present     :  1;
+        DWORD                       Write       :  1;
+        DWORD                       Usermode    :  1;
+        DWORD                       RsvdBit     :  1;
+        DWORD                       Execution   :  1;
+        DWORD                       Pk          :  1;
+        DWORD                       __Reserved0 : 10;
+        DWORD                       Sgx         :  1;
+        DWORD                       __Reserved1 : 15;
+    };
+    DWORD                           Raw;
+} PAGE_FAULT_ERR_CODE, *PPAGE_FAULT_ERR_CODE;
+
 /// TODO: Move BasePhysicalAddress and KernelSpace outside protected region
 typedef struct _PAGING_DATA
 {

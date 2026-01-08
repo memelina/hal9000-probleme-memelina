@@ -183,7 +183,13 @@ PmmReserveMemoryEx(
 
     LockRelease( &m_pmmData.AllocationLock, oldState);
 
-    return (PHYSICAL_ADDRESS) ( (QWORD) idx * PAGE_SIZE );
+    PHYSICAL_ADDRESS resultAddr = (PHYSICAL_ADDRESS) ( (QWORD) idx * PAGE_SIZE );
+    PHYSICAL_ADDRESS endAddr = resultAddr + (QWORD)NoOfFrames * PAGE_SIZE - 1;
+    
+    // Log the allocated physical range
+    LOG("Physical range allocated: (0x%llX - 0x%llX)!\n", resultAddr, endAddr);
+
+    return resultAddr;
 }
 
 void
