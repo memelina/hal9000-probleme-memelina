@@ -7,6 +7,7 @@
 #include "thread.h"
 #include "thread_internal.h"
 #include "mmu.h"
+#include "vmm.h"
 #include "process_internal.h"
 #include "dmp_cpu.h"
 #include "thread.h"
@@ -181,7 +182,18 @@ SyscallHandler(
                 (UM_HANDLE)pSyscallParameters[0]
             );
             break;
-        // STUDENT TODO: implement the rest of the syscalls 
+        case SyscallIdVirtualAlloc:
+            status = SyscallVirtualAlloc(
+                (PVOID)pSyscallParameters[0],
+                (QWORD)pSyscallParameters[1],
+                (VMM_ALLOC_TYPE)pSyscallParameters[2],
+                (PAGE_RIGHTS)pSyscallParameters[3],
+                (UM_HANDLE)pSyscallParameters[4],
+                (QWORD)pSyscallParameters[5],
+                (PVOID*)pSyscallParameters[6]
+            );
+            break;
+        // STUDENT TODO: implement the rest of the syscalls
         default:
             LOG_ERROR("Unimplemented syscall called from User-space!\n");
             status = STATUS_UNSUPPORTED;
@@ -197,6 +209,86 @@ SyscallHandler(
 
         CpuIntrSetState(INTR_OFF);
     }
+}
+
+// SyscallIdVirtualAlloc
+//******************************************************************************
+// Function:     SyscallVirtualAlloc
+// Description:  Allocates a virtual address range for the current process.
+//               This syscall ignores the Key parameter for shared memory.
+//******************************************************************************
+STATUS
+SyscallVirtualAlloc(
+    IN_OPT      PVOID                   BaseAddress,
+    IN          QWORD                   Size,
+    IN          VMM_ALLOC_TYPE          AllocType,
+    IN          PAGE_RIGHTS             PageRights,
+    IN_OPT      UM_HANDLE               FileHandle,
+    IN_OPT      QWORD                   Key,
+    OUT         PVOID*                  AllocatedAddress
+    )
+{
+    STATUS status;
+    PPROCESS pCurrentProcess;
+    PVOID pAllocatedAddress;
+
+    // Suppress unused parameter warnings - FileHandle and Key are ignored per requirement
+    (void)FileHandle;
+    (void)Key;
+
+    if (AllocatedAddress == NULL)
+    {
+        LOG_ERROR("SyscallVirtualAlloc: AllocatedAddress pointer is NULL\n");
+        return STATUS_INVALID_PARAMETER7;
+    }
+
+    if (Size == 0)
+    {
+        LOG_ERROR("SyscallVirtualAlloc: Size is 0\n");
+        return STATUS_INVALID_PARAMETER2;
+    }
+
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL)
+    {
+        LOG_ERROR("SyscallVirtualAlloc: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Validate that AllocatedAddress pointer is in user-mode space
+    status = MmuIsBufferValid(AllocatedAddress, sizeof(PVOID), PAGE_RIGHTS_WRITE, pCurrentProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallVirtualAlloc: AllocatedAddress buffer validation failed\n");
+        return status;
+    }
+
+    // Allocate the virtual memory region for the current process
+    // Note: FileHandle and Key parameters are ignored as per requirement
+    pAllocatedAddress = VmmAllocRegionEx(
+        BaseAddress,
+        Size,
+        AllocType,
+        PageRights,
+        FALSE,                         // Uncacheable
+        NULL,                           // FileObject
+        NULL,                           // VaSpace
+        NULL,                           // PagingData
+        NULL                            // Mdl
+    );
+
+    if (pAllocatedAddress == NULL)
+    {
+        LOG_ERROR("SyscallVirtualAlloc: Failed to allocate virtual memory region of size 0x%llX\n", Size);
+        return STATUS_MEMORY_CANNOT_BE_RESERVED;
+    }
+
+    // Write the allocated address back to user-mode
+    *AllocatedAddress = pAllocatedAddress;
+    LOG_TRACE_USERMODE("SyscallVirtualAlloc: Allocated virtual memory at 0x%llX, size 0x%llX\n", 
+                       (QWORD)pAllocatedAddress, Size);
+
+    return STATUS_SUCCESS;
 }
 
 void
