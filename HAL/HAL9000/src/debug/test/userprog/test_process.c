@@ -98,6 +98,7 @@ const PROCESS_TEST PROCESS_TESTS[] =
     { "ProcessQuotaMore", "ProcessQuotaMore", NULL},
 
     // swap
+    { "SwapBasic", "SwapBasic", NULL},
     { "SwapLinear", "SwapLinear", NULL},
     { "SwapMultiple", "SwapLinear", NULL, 4},
     { "SwapMultipleShared", "SwapMultipleShared", "0"},

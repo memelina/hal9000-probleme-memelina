@@ -446,3 +446,19 @@ STATUS
 SyscallMutexDestroy(
     IN       UM_HANDLE          Mutex
     );
+
+// SyscallIdSwapOut
+//******************************************************************************
+// Function:     SyscallSwapOut
+// Description:  Swaps a page at the given virtual address out to the swap
+//               partition and unmaps the virtual address. When a page fault
+//               occurs for this address, the page will be brought back in
+//               from the swap partition.
+// Returns:      STATUS - STATUS_SUCCESS if page swapped out successfully
+//               STATUS_INVALID_PARAMETER if VirtualAddress is NULL or invalid
+// Parameter:    IN PVOID VirtualAddress - The virtual address to swap out
+//******************************************************************************
+STATUS
+SyscallSwapOut(
+    IN       PVOID          VirtualAddress
+    );

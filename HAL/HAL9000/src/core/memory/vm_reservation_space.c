@@ -44,6 +44,15 @@ typedef struct _VMM_RESERVATION
     // Describes which pages of the virtual memory reserved are actually
     // committed, i.e. which are valid when a #PF occurs
     BITMAP                  CommitBitmap;
+
+    // Describes which pages have been swapped out to swap partition
+    // Bitmap that tracks swapped pages
+    BITMAP                  SwappedBitmap;
+
+    // Array to store swap file offsets for each page
+    // Each QWORD stores the offset in the swap file where the page is stored
+    // Index corresponds to page number within the reservation
+    PQWORD                  SwapOffsets;
 } VMM_RESERVATION, *PVMM_RESERVATION;
 
 // 20% Will go for the list of reservations

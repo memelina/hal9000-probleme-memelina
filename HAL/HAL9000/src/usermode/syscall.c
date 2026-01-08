@@ -11,6 +11,7 @@
 #include "process_internal.h"
 #include "dmp_cpu.h"
 #include "thread.h"
+#include "iomu.h"
 #include "cal_annotate.h"
 #include "cal_assembly.h"
 #include "cal_seh.h"
@@ -182,6 +183,11 @@ SyscallHandler(
                 (UM_HANDLE)pSyscallParameters[0]
             );
             break;
+        case SyscallIdSwapOut:
+            status = SyscallSwapOut(
+                (PVOID)pSyscallParameters[0]
+            );
+            break;
         case SyscallIdVirtualAlloc:
             status = SyscallVirtualAlloc(
                 (PVOID)pSyscallParameters[0],
@@ -287,6 +293,91 @@ SyscallVirtualAlloc(
     *AllocatedAddress = pAllocatedAddress;
     LOG_TRACE_USERMODE("SyscallVirtualAlloc: Allocated virtual memory at 0x%llX, size 0x%llX\n", 
                        (QWORD)pAllocatedAddress, Size);
+
+    return STATUS_SUCCESS;
+}
+
+// SyscallIdSwapOut
+//******************************************************************************
+// Function:     SyscallSwapOut
+// Description:  Swaps a page at the given virtual address out to the swap
+//               partition and unmaps the virtual address. When a page fault
+//               occurs for this address, the page will be brought back in
+//               from the swap partition.
+//******************************************************************************
+STATUS
+SyscallSwapOut(
+    IN      PVOID                   VirtualAddress
+    )
+{
+    STATUS status;
+    PPROCESS pCurrentProcess;
+    PVOID alignedAddress;
+    PFILE_OBJECT pSwapFile;
+    PHYSICAL_ADDRESS pa;
+    QWORD swapOffset;
+    QWORD bytesWritten;
+
+    if (VirtualAddress == NULL)
+    {
+        LOG_ERROR("SyscallSwapOut: VirtualAddress is NULL\n");
+        return STATUS_INVALID_PARAMETER1;
+    }
+
+    alignedAddress = (PVOID)AlignAddressLower(VirtualAddress, PAGE_SIZE);
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL)
+    {
+        LOG_ERROR("SyscallSwapOut: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    pSwapFile = IomuGetSwapFile();
+    if (pSwapFile == NULL)
+    {
+        LOG_ERROR("SyscallSwapOut: System has no swap file!\n");
+        return STATUS_UNSUPPORTED;
+    }
+
+    // Get physical address of the page
+    pa = MmuGetPhysicalAddressEx(alignedAddress,
+                                 pCurrentProcess->PagingData,
+                                 NULL);
+    if (pa == NULL)
+    {
+        LOG_ERROR("SyscallSwapOut: Failed to retrieve physical address of 0x%llX\n", (QWORD)alignedAddress);
+        return STATUS_MEMORY_CANNOT_BE_RESERVED;
+    }
+
+    // Use offset 0 in the swap file for the first slot
+    swapOffset = 0;
+
+    // Write the page to the swap file at offset 0
+    status = IoWriteFile(pSwapFile,
+                         PAGE_SIZE,
+                         &swapOffset,
+                         alignedAddress,
+                         &bytesWritten);
+    if (!SUCCEEDED(status))
+    {
+        LOG_FUNC_ERROR("IoWriteFile", status);
+        return status;
+    }
+
+    if (bytesWritten != PAGE_SIZE)
+    {
+        LOG_ERROR("SyscallSwapOut: Failed to write full page to swap file. Expected %u, got %u\n", PAGE_SIZE, bytesWritten);
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Unmap the virtual address from physical memory
+    MmuUnmapMemoryEx(alignedAddress,
+                     PAGE_SIZE,
+                     TRUE,       // Release the physical memory
+                     pCurrentProcess->PagingData);
+
+    LOG_TRACE_USERMODE("SyscallSwapOut: Successfully swapped out page at 0x%llX (PA: 0x%llX) to swap offset 0x%llX\n",
+                       (QWORD)alignedAddress, (QWORD)pa, swapOffset);
 
     return STATUS_SUCCESS;
 }

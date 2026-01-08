@@ -275,3 +275,12 @@ SyscallMutexDestroy(
 {
     return SyscallEntry(SyscallIdMutexDestroy, Mutex, 0, 0, 0, 0);
 }
+
+// SyscallIdSwapOut
+STATUS
+SyscallSwapOut(
+    IN          PVOID               VirtualAddress
+    )
+{
+    return SyscallEntry(SyscallIdSwapOut, VirtualAddress, 0, 0, 0, 0);
+}

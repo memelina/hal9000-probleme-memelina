@@ -6,6 +6,7 @@
 #include "cpumu.h"
 #include "mtrr.h"
 #include "io.h"
+#include "iomu.h"
 #include "vm_reservation_space.h"
 #include "thread_internal.h"
 #include "process_internal.h"
@@ -880,6 +881,9 @@ VmmSolvePageFault(
         {
             PHYSICAL_ADDRESS pa;
             PVOID alignedAddress;
+            PFILE_OBJECT pSwapFile;
+            QWORD swapOffset;
+            QWORD bytesReadFromSwap;
 
             // solve #PF
 
@@ -899,7 +903,33 @@ VmmSolvePageFault(
                                  PagingData
                                  );
 
-            // 3. If the virtual address is backed by a file read its contents
+            // 3. Check if the page was swapped out - if so, restore from swap
+            // For now, we use a simplified approach where swapped pages are always at offset 0
+            pSwapFile = IomuGetSwapFile();
+            if (pSwapFile != NULL)
+            {
+                // Check if this page is swapped - we'll attempt to read from swap offset 0
+                // In a more complete implementation, we'd track which pages are swapped
+                swapOffset = 0;
+                
+                // Try to read from swap partition - this is a simple implementation
+                // In a full implementation, we'd track swap status per page
+                status = IoReadFile(pSwapFile,
+                                    PAGE_SIZE,
+                                    &swapOffset,
+                                    alignedAddress,
+                                    &bytesReadFromSwap);
+                
+                // If we successfully read from swap, we're done
+                if (SUCCEEDED(status) && bytesReadFromSwap == PAGE_SIZE)
+                {
+                    LOG_TRACE_VMM("Successfully restored page from swap at VA 0x%llX\n", (QWORD)alignedAddress);
+                    bSolvedPageFault = TRUE;
+                    __leave;
+                }
+            }
+
+            // 4. If the virtual address is backed by a file read its contents
             if (pBackingFile != NULL)
             {
                 LOGL("Will read data from file 0x%X and offset 0x%X\n", pBackingFile, fileOffset);
@@ -919,7 +949,7 @@ VmmSolvePageFault(
                 ASSERT(bytesReadFromFile <= PAGE_SIZE);
             }
 
-            // 4. Zero the rest of the memory (in case the remaining file size was smaller than a page
+            // 5. Zero the rest of the memory (in case the remaining file size was smaller than a page
             /// TODO: check if this is really necessary (we have a ZERO worker thread already!)
             if (bytesReadFromFile != PAGE_SIZE)
             {

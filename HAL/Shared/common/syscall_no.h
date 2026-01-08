@@ -44,5 +44,8 @@ typedef enum _SYSCALL_ID
     SyscallIdMutexRelease,
     SyscallIdMutexDestroy,
 
-    SyscallIdReserved = SyscallIdMutexDestroy + 1
+    // Memory swapping
+    SyscallIdSwapOut,
+
+    SyscallIdReserved = SyscallIdSwapOut + 1
 } SYSCALL_ID;

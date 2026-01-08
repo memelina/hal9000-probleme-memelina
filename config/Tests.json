@@ -481,6 +481,11 @@
             ],
             "Swap": [
                 {
+                    "name": "SwapBasic",
+                    "type": "process",
+                    "evaluator": "Pass"
+                },
+                {
                     "name": "SwapLinear",
                     "type": "process",
                     "evaluator": "Compare"
