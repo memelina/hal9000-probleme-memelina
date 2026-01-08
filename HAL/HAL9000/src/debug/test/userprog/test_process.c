@@ -132,6 +132,9 @@ const PROCESS_TEST PROCESS_TESTS[] =
 
     // zero-page
     { "ZeroPage", "ZeroPage", NULL},
+
+    // page-replacement
+    { "PageReplacement", "PageReplacement", NULL},
 };
 
 const DWORD PROCESS_TOTAL_NO_OF_TESTS = ARRAYSIZE(PROCESS_TESTS);

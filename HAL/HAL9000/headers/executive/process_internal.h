@@ -19,6 +19,15 @@ typedef struct _PA_VA_MAPPING
     LIST_ENTRY                      ListEntry;
 } PA_VA_MAPPING, *PPA_VA_MAPPING;
 
+// Unmapped page tracking structure (Exercise 8)
+typedef struct _UNMAPPED_PAGE_INFO
+{
+    PVOID                           VirtualAddress;
+    PHYSICAL_ADDRESS                PhysicalAddress;
+} UNMAPPED_PAGE_INFO, *PUNMAPPED_PAGE_INFO;
+
+#define MAX_UNMAPPED_PAGES          4
+
 typedef struct _PROCESS
 {
     REF_COUNT                       RefCnt;
@@ -89,6 +98,11 @@ typedef struct _PROCESS
 
     // Page zero mapping control: TRUE if page 0 can be lazily allocated, FALSE if access should fail
     BOOLEAN                         ZeroPageMapped;
+
+    // Page replacement tracking (Exercise 8)
+    // Track unmapped pages for random page replacement
+    UNMAPPED_PAGE_INFO              UnmappedPages[MAX_UNMAPPED_PAGES];
+    DWORD                           UnmappedPageCount;
 } PROCESS, *PPROCESS;
 
 //******************************************************************************

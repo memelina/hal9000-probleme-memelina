@@ -815,6 +815,108 @@ VmmFreeRegionEx(
     }
 }
 
+// Helper function to select and unmap a random page from the process's address space
+// This is used for Exercise 8: random page replacement
+static
+VOID
+_VmmUnmapRandomPageForReplacement(
+    IN      PPAGING_LOCK_DATA       PagingData
+    )
+{
+    PTHREAD pThread;
+    PPROCESS pProcess;
+    PPCPU pCpu;
+    PLIST_ENTRY pListEntry;
+    PPA_VA_MAPPING pVmmMapping;
+    DWORD mappingCount;
+    DWORD randomIndex;
+    DWORD currentIndex;
+    DWORD pageIndex;
+    PVOID randomPageVA;
+    PHYSICAL_ADDRESS randomPagePA;
+
+    ASSERT(INTR_OFF == CpuIntrGetState());
+    ASSERT(PagingData != NULL);
+
+    // Get current thread and its process
+    pThread = GetCurrentThread();
+    if (pThread == NULL || pThread->Process == NULL)
+    {
+        return;
+    }
+
+    pProcess = pThread->Process;
+    pCpu = GetCurrentPcpu();
+
+    // Check if process is kernel mode (no unmapping for kernel)
+    if (PagingData->Data.KernelSpace)
+    {
+        return;
+    }
+
+    // If already at max unmapped pages, don't add more
+    if (pProcess->UnmappedPageCount >= MAX_UNMAPPED_PAGES)
+    {
+        return;
+    }
+
+    // Count the total number of pages
+    mappingCount = 0;
+    pListEntry = pProcess->AddressMappingList.Flink;
+    while (pListEntry != &pProcess->AddressMappingList)
+    {
+        pVmmMapping = (PPA_VA_MAPPING)pListEntry;
+        mappingCount += (DWORD)pVmmMapping->PageCount;
+        pListEntry = pListEntry->Flink;
+    }
+
+    if (mappingCount == 0)
+    {
+        return;
+    }
+
+    // Select a random page index using CPU page fault count as pseudo-random source
+    randomIndex = (pCpu != NULL) ? ((DWORD)pCpu->PageFaults % mappingCount) : 0;
+
+    // Find the random page
+    currentIndex = 0;
+    pListEntry = pProcess->AddressMappingList.Flink;
+    while (pListEntry != &pProcess->AddressMappingList)
+    {
+        pVmmMapping = (PPA_VA_MAPPING)pListEntry;
+
+        // Check if the random index falls within this mapping
+        if (randomIndex < currentIndex + (DWORD)pVmmMapping->PageCount)
+        {
+            // Found the mapping containing the random page
+            pageIndex = randomIndex - currentIndex;
+            randomPageVA = PtrOffset(pVmmMapping->VirtualAddress, pageIndex * PAGE_SIZE);
+
+            // Get the physical address of this page
+            randomPagePA = MmuGetPhysicalAddress(randomPageVA);
+            if (randomPagePA == NULL)
+            {
+                return;
+            }
+
+            // Unmap the page without releasing the physical memory
+            MmuUnmapMemoryEx(randomPageVA, PAGE_SIZE, FALSE, PagingData);
+
+            // Add to unmapped pages list
+            pProcess->UnmappedPages[pProcess->UnmappedPageCount].VirtualAddress = randomPageVA;
+            pProcess->UnmappedPages[pProcess->UnmappedPageCount].PhysicalAddress = randomPagePA;
+            pProcess->UnmappedPageCount++;
+
+            LOG_TRACE_VMM("Unmapped random page at VA 0x%llX (PA 0x%llX) for page replacement\n", 
+                         (QWORD)randomPageVA, (QWORD)randomPagePA);
+            return;
+        }
+
+        currentIndex += (DWORD)pVmmMapping->PageCount;
+        pListEntry = pListEntry->Flink;
+    }
+}
+
 BOOLEAN
 VmmSolvePageFault(
     IN      PVOID                   FaultingAddress,
@@ -832,27 +934,66 @@ VmmSolvePageFault(
     QWORD fileOffset;
     BOOLEAN bKernelAddress;
     QWORD bytesReadFromFile;
+    PTHREAD pThread;
+    PPROCESS pProcess;
+    DWORD i;
+    PVOID alignedFaultingAddress;
 
     ASSERT(INTR_OFF == CpuIntrGetState());
     ASSERT(PagingData != NULL);
 
+    // Check for unmapped pages (Exercise 8 page replacement)
+    pThread = GetCurrentThread();
+    pProcess = (pThread != NULL) ? pThread->Process : NULL;
+    alignedFaultingAddress = (PVOID)AlignAddressLower(FaultingAddress, PAGE_SIZE);
+
+    if (pProcess != NULL && pProcess->UnmappedPageCount > 0)
+    {
+        for (i = 0; i < pProcess->UnmappedPageCount; i++)
+        {
+            if (pProcess->UnmappedPages[i].VirtualAddress == alignedFaultingAddress)
+            {
+                // This is a fault for an unmapped page - remap it to the same physical address
+                LOG_TRACE_VMM("Remapping previously unmapped page at VA 0x%llX to PA 0x%llX\n",
+                             (QWORD)alignedFaultingAddress, pProcess->UnmappedPages[i].PhysicalAddress);
+
+                // Map back to the same physical frame
+                MmuMapMemoryInternal(pProcess->UnmappedPages[i].PhysicalAddress,
+                                   PAGE_SIZE,
+                                   PAGE_RIGHTS_READWRITE,
+                                   alignedFaultingAddress,
+                                   TRUE,
+                                   FALSE,
+                                   PagingData);
+
+                // Remove from unmapped list
+                if (i < pProcess->UnmappedPageCount - 1)
+                {
+                    pProcess->UnmappedPages[i] = pProcess->UnmappedPages[pProcess->UnmappedPageCount - 1];
+                }
+                pProcess->UnmappedPageCount--;
+
+                return TRUE;
+            }
+        }
+    }
+
     // Check for page zero access
-    if (NULL == (PVOID) AlignAddressLower(FaultingAddress, PAGE_SIZE))
+    if (NULL == alignedFaultingAddress)
     {
         // Page zero access - check if it's allowed by the process
-        PTHREAD pThread = GetCurrentThread();
-        if (pThread != NULL && pThread->Process != NULL)
+        if (pProcess != NULL)
         {
-            if (!pThread->Process->ZeroPageMapped)
+            if (!pProcess->ZeroPageMapped)
             {
                 // Page zero is not allowed - deny the fault which will terminate the process
-                LOG_ERROR("Page zero access denied for process [%s] - denying fault\n", pThread->Process->ProcessName);
+                LOG_ERROR("Page zero access denied for process [%s] - denying fault\n", pProcess->ProcessName);
                 return FALSE;
             }
             else
             {
                 // Page zero is allowed - continue with normal fault handling
-                LOG_TRACE_VMM("Page zero access allowed for process [%s]\n", pThread->Process->ProcessName);
+                LOG_TRACE_VMM("Page zero access allowed for process [%s]\n", pProcess->ProcessName);
                 // Fall through to process normally
             }
         }
@@ -989,6 +1130,9 @@ VmmSolvePageFault(
                 pCpu->PageFaults = pCpu->PageFaults + 1;
             }
             bSolvedPageFault = TRUE;
+
+            // Exercise 8: After successfully solving a page fault, randomly unmap one page
+            _VmmUnmapRandomPageForReplacement(PagingData);
         }
     }
     __finally

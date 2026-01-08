@@ -280,6 +280,10 @@
                     "destination": "/Applications/ZeroPage.exe"
                 },
                 {
+                    "source": "artifacts/apps/PageReplacement/PageReplacement.exe",
+                    "destination": "/Applications/PageReplacement.exe"
+                },
+                {
                     "source": "artifacts/apps/SwapLinear/SwapLinear.exe",
                     "destination": "/Applications/SwapLinear.exe"
                 },

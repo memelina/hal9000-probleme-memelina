@@ -608,6 +608,10 @@ _ProcessInit(
         // Initialize page zero mapping control (by default, page 0 is not mapped)
         pProcess->ZeroPageMapped = FALSE;
 
+        // Initialize page replacement tracking (Exercise 8)
+        pProcess->UnmappedPageCount = 0;
+        memzero(pProcess->UnmappedPages, sizeof(pProcess->UnmappedPages));
+
         // Do this as late as possible - we want to interfere as little as possible
         // with the system management in case something goes wrong (PID + full process
         // list management)

@@ -493,6 +493,13 @@
                     "evaluator": "Pass"
                 }
             ],
+            "PageReplacement": [
+                {
+                    "name": "PageReplacement",
+                    "type": "process",
+                    "evaluator": "Pass"
+                }
+            ],
             "Swap": [
                 {
                     "name": "SwapBasic",
