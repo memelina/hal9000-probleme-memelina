@@ -1,0 +1,488 @@
+diff --git a/HAL/HAL9000/headers/executive/process_internal.h b/HAL/HAL9000/headers/executive/process_internal.h
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/headers/executive/process_internal.h
++++ b/HAL/HAL9000/headers/executive/process_internal.h
+@@ -20,6 +20,14 @@ typedef struct _PA_VA_MAPPING
+     LIST_ENTRY                      ListEntry;
+ } PA_VA_MAPPING, *PPA_VA_MAPPING;
+ 
++// Unmapped page tracking structure (Exercise 8)
++typedef struct _UNMAPPED_PAGE_INFO
++{
++    PVOID                           VirtualAddress;
++    PHYSICAL_ADDRESS                PhysicalAddress;
++} UNMAPPED_PAGE_INFO, *PUNMAPPED_PAGE_INFO;
++
++#define MAX_UNMAPPED_PAGES          4
+ 
+ typedef struct _PROCESS
+ {
+@@ -91,6 +99,11 @@ typedef struct _PROCESS
+     // Page zero mapping control: TRUE if page 0 can be lazily allocated, FALSE if access should fail
+     BOOLEAN                         ZeroPageMapped;
+ 
++    // Page replacement tracking (Exercise 8)
++    // Track unmapped pages for random page replacement
++    UNMAPPED_PAGE_INFO              UnmappedPages[MAX_UNMAPPED_PAGES];
++    DWORD                           UnmappedPageCount;
++
+ } PROCESS, *PPROCESS;
+ 
+ //******************************************************************************
+
+diff --git a/HAL/HAL9000/src/executive/process.c b/HAL/HAL9000/src/executive/process.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/executive/process.c
++++ b/HAL/HAL9000/src/executive/process.c
+@@ -605,6 +605,10 @@ ProcessCreate(
+         pProcess->ZeroPageMapped = FALSE;
++
++        // Initialize unmapped page tracking for Exercise 8
++        memzero(pProcess->UnmappedPages, sizeof(pProcess->UnmappedPages));
++        pProcess->UnmappedPageCount = 0;
+ 
+         LOG_TRACE_PROCESS("Process [%U:%s] created successfully\n", pProcess->Id, pProcess->ProcessName);
+ 
+
+diff --git a/HAL/HAL9000/src/core/memory/vmm.c b/HAL/HAL9000/src/core/memory/vmm.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/core/memory/vmm.c
++++ b/HAL/HAL9000/src/core/memory/vmm.c
+@@ -817,6 +817,109 @@ VmmFreeMemory(
+     }
+ }
+ 
++// Helper function to select and unmap a random page from the process's address space
++// This is used for Exercise 8: random page replacement
++static
++VOID
++_VmmUnmapRandomPageForReplacement(
++    IN      PPAGING_LOCK_DATA       PagingData
++    )
++{
++    PTHREAD pThread;
++    PPROCESS pProcess;
++    PPCPU pCpu;
++    PLIST_ENTRY pListEntry;
++    PPA_VA_MAPPING pVmmMapping;
++    DWORD mappingCount;
++    DWORD randomIndex;
++    DWORD currentIndex;
++    DWORD pageIndex;
++    PVOID randomPageVA;
++    PHYSICAL_ADDRESS randomPagePA;
++
++    ASSERT(INTR_OFF == CpuIntrGetState());
++    ASSERT(PagingData != NULL);
++
++    // Get current thread and its process
++    pThread = GetCurrentThread();
++    if (pThread == NULL || pThread->Process == NULL)
++    {
++        return;
++    }
++
++    pProcess = pThread->Process;
++    pCpu = GetCurrentPcpu();
++
++    // Check if process is kernel mode (no unmapping for kernel)
++    if (PagingData->Data.KernelSpace)
++    {
++        return;
++    }
++
++    // If already at max unmapped pages, don't add more
++    if (pProcess->UnmappedPageCount >= MAX_UNMAPPED_PAGES)
++    {
++        return;
++    }
++
++    // Count the total number of pages
++    mappingCount = 0;
++    pListEntry = pProcess->AddressMappingList.Flink;
++    while (pListEntry != &pProcess->AddressMappingList)
++    {
++        pVmmMapping = (PPA_VA_MAPPING)pListEntry;
++        mappingCount += (DWORD)pVmmMapping->PageCount;
++        pListEntry = pListEntry->Flink;
++    }
++
++    if (mappingCount == 0)
++    {
++        return;
++    }
++
++    // Select a random page index using CPU page fault count as pseudo-random source
++    randomIndex = (pCpu != NULL) ? ((DWORD)pCpu->PageFaults % mappingCount) : 0;
++
++    // Find the random page
++    currentIndex = 0;
++    pListEntry = pProcess->AddressMappingList.Flink;
++    while (pListEntry != &pProcess->AddressMappingList)
++    {
++        pVmmMapping = (PPA_VA_MAPPING)pListEntry;
++
++        // Check if the random index falls within this mapping
++        if (randomIndex < currentIndex + (DWORD)pVmmMapping->PageCount)
++        {
++            // Found the mapping containing the random page
++            pageIndex = randomIndex - currentIndex;
++            randomPageVA = PtrOffset(pVmmMapping->VirtualAddress, pageIndex * PAGE_SIZE);
++
++            // Get the physical address of this page
++            randomPagePA = MmuGetPhysicalAddress(randomPageVA);
++            if (randomPagePA == NULL)
++            {
++                return;
++            }
++
++            // Unmap the page without releasing the physical memory
++            MmuUnmapMemoryEx(randomPageVA, PAGE_SIZE, FALSE, PagingData);
++
++            // Add to unmapped pages list
++            pProcess->UnmappedPages[pProcess->UnmappedPageCount].VirtualAddress = randomPageVA;
++            pProcess->UnmappedPages[pProcess->UnmappedPageCount].PhysicalAddress = randomPagePA;
++            pProcess->UnmappedPageCount++;
++
++            LOG_TRACE_VMM("Unmapped random page at VA 0x%llX (PA 0x%llX) for page replacement\n", 
++                         (QWORD)randomPageVA, (QWORD)randomPagePA);
++            return;
++        }
++
++        currentIndex += (DWORD)pVmmMapping->PageCount;
++        pListEntry = pListEntry->Flink;
++    }
++}
++
+ BOOLEAN
+ VmmSolvePageFault(
+     IN      PVOID                   FaultingAddress,
+@@ -825,6 +928,60 @@ VmmSolvePageFault(
+     IN      PPAGING_LOCK_DATA       PagingData
+     )
+ {
+     BOOLEAN bSolvedPageFault;
+     BOOLEAN bAccessValid;
+     STATUS status;
+     PPCPU pCpu;
+     PAGE_RIGHTS pageRights;
+     BOOLEAN uncacheable;
+     PFILE_OBJECT pBackingFile;
+     QWORD fileOffset;
+     BOOLEAN bKernelAddress;
+     QWORD bytesReadFromFile;
++    PTHREAD pThread;
++    PPROCESS pProcess;
++    DWORD i;
++    PVOID alignedFaultingAddress;
+ 
+     ASSERT(INTR_OFF == CpuIntrGetState());
+     ASSERT(PagingData != NULL);
+ 
++    // Check for unmapped pages (Exercise 8 page replacement)
++    pThread = GetCurrentThread();
++    pProcess = (pThread != NULL) ? pThread->Process : NULL;
++    alignedFaultingAddress = (PVOID)AlignAddressLower(FaultingAddress, PAGE_SIZE);
++
++    if (pProcess != NULL && pProcess->UnmappedPageCount > 0)
++    {
++        for (i = 0; i < pProcess->UnmappedPageCount; i++)
++        {
++            if (pProcess->UnmappedPages[i].VirtualAddress == alignedFaultingAddress)
++            {
++                // This is a fault for an unmapped page - remap it to the same physical address
++                LOG_TRACE_VMM("Remapping previously unmapped page at VA 0x%llX to PA 0x%llX\n",
++                             (QWORD)alignedFaultingAddress, pProcess->UnmappedPages[i].PhysicalAddress);
++
++                // Map back to the same physical frame
++                MmuMapMemoryInternal(pProcess->UnmappedPages[i].PhysicalAddress,
++                                   PAGE_SIZE,
++                                   PAGE_RIGHTS_READWRITE,
++                                   alignedFaultingAddress,
++                                   TRUE,
++                                   FALSE,
++                                   PagingData);
++
++                // Remove from unmapped list
++                if (i < pProcess->UnmappedPageCount - 1)
++                {
++                    pProcess->UnmappedPages[i] = pProcess->UnmappedPages[pProcess->UnmappedPageCount - 1];
++                }
++                pProcess->UnmappedPageCount--;
++
++                return TRUE;
++            }
++        }
++    }
++
+     // Check for page zero access
+-    if (NULL == (PVOID) AlignAddressLower(FaultingAddress, PAGE_SIZE))
++    if (NULL == alignedFaultingAddress)
+     {
+         // Page zero access - check if it's allowed by the process
+-        PTHREAD pThread = GetCurrentThread();
+         if (pThread != NULL && pThread->Process != NULL)
+         {
+-            if (!pThread->Process->ZeroPageMapped)
++            if (!pProcess->ZeroPageMapped)
+             {
+-                // Page zero is not allowed - deny the fault which will terminate the process
+-                LOG_ERROR("Page zero access denied for process [%s] - denying fault\n", pThread->Process->ProcessName);
++                LOG_ERROR("Page zero access denied for process [%s] - denying fault\n", pProcess->ProcessName);
+                 return FALSE;
+             }
+             else
+             {
+                 // Page zero is allowed - continue with normal fault handling
+-                LOG_TRACE_VMM("Page zero access allowed for process [%s]\n", pThread->Process->ProcessName);
++                LOG_TRACE_VMM("Page zero access allowed for process [%s]\n", pProcess->ProcessName);
+                 // Fall through to process normally
+             }
+         }
+@@ -1120,6 +1227,9 @@ VmmSolvePageFault(
+             if (NULL != pCpu)
+             {
+                 // solved another page fault :)
+                 pCpu->PageFaults = pCpu->PageFaults + 1;
+             }
+             bSolvedPageFault = TRUE;
++
++            // Exercise 8: After successfully solving a page fault, randomly unmap one page
++            _VmmUnmapRandomPageForReplacement(PagingData);
+         }
+     }
+     __finally
+
+diff --git a/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt b/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt
+index 1234567..abcdefg 100644
+--- a/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt
++++ b/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt
+@@ -5,3 +5,4 @@ add_subdirectory(ProcessQuota)
+ add_subdirectory(StackGrowth)
+ add_subdirectory(Swap)
+ add_subdirectory(PageStatus)
+ add_subdirectory(ZeroPage)
++add_subdirectory(PageReplacement)
+ add_subdirectory(Syscalls)
+
+diff --git a/HAL/User-mode/Applications/Tests/VirtualMemory/PageReplacement/CMakeLists.txt b/HAL/User-mode/Applications/Tests/VirtualMemory/PageReplacement/CMakeLists.txt
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/HAL/User-mode/Applications/Tests/VirtualMemory/PageReplacement/CMakeLists.txt
+@@ -0,0 +1,23 @@
++cmake_minimum_required(VERSION 3.28.3 FATAL_ERROR)
++
++set(APP_PAGEREPLACEMENT_INCLUDES
++    ${PROJECT_SOURCE_DIR}/Shared/common
++)
++
++if (CMAKE_C_COMPILER_ID STREQUAL "MSVC")
++    set(APP_PAGEREPLACEMENT_PDB_FLAG
++        $<$<COMPILE_LANGUAGE:C>:/Fd:$<TARGET_FILE_DIR:PageReplacement.exe>/PageReplacement.pdb>
++    )
++endif()
++
++file(GLOB_RECURSE APP_PAGEREPLACEMENT_SOURCES src/*.c src/*.yasm)
++
++add_executable(PageReplacement.exe ${APP_PAGEREPLACEMENT_SOURCES})
++target_include_directories(PageReplacement.exe PUBLIC $<$<COMPILE_LANGUAGE:C>:${APP_PAGEREPLACEMENT_INCLUDES}>)
++target_compile_options(PageReplacement.exe PRIVATE ${APP_FLAGS} PRIVATE ${APP_PAGEREPLACEMENT_PDB_FLAG})
++target_compile_definitions(PageReplacement.exe PRIVATE ${GLOBAL_DEFINES} PRIVATE ${MBCS_DEFINE})
++target_link_libraries(PageReplacement.exe PRIVATE UsermodeLibrary CommonLibNoLocks CompilerAbstraction)
++target_link_options(PageReplacement.exe PRIVATE ${APP_LINK_FLAGS})
++
++install(TARGETS PageReplacement.exe DESTINATION apps/PageReplacement)
++install(FILES $<TARGET_FILE_DIR:PageReplacement.exe>/PageReplacement.pdb DESTINATION apps/PageReplacement OPTIONAL)
+
+diff --git a/HAL/User-mode/Applications/Tests/VirtualMemory/PageReplacement/src/main.c b/HAL/User-mode/Applications/Tests/VirtualMemory/PageReplacement/src/main.c
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/HAL/User-mode/Applications/Tests/VirtualMemory/PageReplacement/src/main.c
+@@ -0,0 +1,138 @@
++#include "common_lib.h"
++#include "syscall_if.h"
++#include "um_lib_helper.h"
++#include "cal_seh.h"
++
++// Test for Exercise 8: Random page replacement
++// This test allocates multiple pages and triggers page faults
++// Each fault should cause a random previously-mapped page to be unmapped
++// When that unmapped page is accessed, it should be remapped to the same physical address
++
++#define NUM_PAGES       16
++
++STATUS
++__main(
++    DWORD       argc,
++    char**      argv
++)
++{
++    STATUS status;
++    PVOID pages[NUM_PAGES];
++    DWORD i, j;
++    BYTE value;
++    BYTE expected_value;
++    BYTE last_byte;
++    BYTE expected_last;
++    BOOLEAN bPassed;
++
++    UNREFERENCED_PARAMETER(argc);
++    UNREFERENCED_PARAMETER(argv);
++
++    LOG("[PageReplacement] Starting page replacement test\n");
++
++    bPassed = FALSE;
++    status = STATUS_SUCCESS;
++    memzero(pages, sizeof(pages));
++
++    __try
++    {
++        // Allocate multiple pages
++        LOG("[PageReplacement] Allocating %d pages...\n", NUM_PAGES);
++        for (i = 0; i < NUM_PAGES; i++)
++        {
++            // Use SyscallVirtualAlloc to allocate pages
++            status = SyscallVirtualAlloc(NULL, 
++                                        PAGE_SIZE, 
++                                        VMM_ALLOC_TYPE_RESERVE | VMM_ALLOC_TYPE_COMMIT, 
++                                        PAGE_RIGHTS_READWRITE,
++                                        UM_INVALID_HANDLE_VALUE,
++                                        0,
++                                        &pages[i]);
++            if (!SUCCEEDED(status))
++            {
++                LOG_FUNC_ERROR("SyscallVirtualAlloc", status);
++                __leave;
++            }
++
++            // Initialize each page with its index
++            memset(pages[i], i & 0xFF, PAGE_SIZE);
++            LOG("[PageReplacement] Page %d allocated at 0x%llX\n", i, (QWORD)pages[i]);
++        }
++
++        LOG("[PageReplacement] All pages allocated successfully\n");
++
++        // Trigger page faults by accessing each page multiple times
++        // This should cause random pages to be unmapped after each fault
++        LOG("[PageReplacement] Triggering page faults by accessing all pages...\n");
++        for (j = 0; j < 3; j++)
++        {
++            LOG("[PageReplacement] Pass %d: accessing all pages\n", j + 1);
++            for (i = 0; i < NUM_PAGES; i++)
++            {
++                // Access each page to trigger a fault if it was unmapped
++                value = *(BYTE*)pages[i];
++                expected_value = (BYTE)(i & 0xFF);
++
++                if (value != expected_value)
++                {
++                    LOG("[PageReplacement] WARNING: Page %d contains %02X instead of %02X\n",
++                           i, value, expected_value);
++                }
++
++                // Modify the page to ensure data persistence
++                *((BYTE*)pages[i] + PAGE_SIZE - 1) = (BYTE)((j + 1) & 0xFF);
++            }
++        }
++
++        LOG("[PageReplacement] All pages accessed successfully\n");
++
++        // Verify data integrity
++        LOG("[PageReplacement] Verifying data integrity...\n");
++        for (i = 0; i < NUM_PAGES; i++)
++        {
++            // Check first byte (should still be page index)
++            value = *(BYTE*)pages[i];
++            expected_value = (BYTE)(i & 0xFF);
++
++            // Check last byte (should be from last pass)
++            last_byte = *((BYTE*)pages[i] + PAGE_SIZE - 1);
++            expected_last = (BYTE)(3 & 0xFF);  // Last pass was j=2 (j+1=3)
++
++            if (value != expected_value)
++            {
++                LOG("[PageReplacement] ERROR: Page %d first byte mismatch: %02X != %02X\n",
++                       i, value, expected_value);
++                __leave;
++            }
++
++            if (last_byte != expected_last)
++            {
++                LOG("[PageReplacement] ERROR: Page %d last byte mismatch: %02X != %02X\n",
++                       i, last_byte, expected_last);
++                __leave;
++            }
++        }
++
++        LOG("[PageReplacement] Page replacement test completed successfully!\n");
++        bPassed = TRUE;
++    }
++    __finally
++    {
++        // Free allocated pages
++        for (i = 0; i < NUM_PAGES; i++)
++        {
++            if (pages[i] != NULL)
++            {
++                status = SyscallVirtualFree(pages[i], PAGE_SIZE, VMM_FREE_TYPE_DECOMMIT | VMM_FREE_TYPE_RELEASE);
++                if (!SUCCEEDED(status))
++                {
++                    LOG_FUNC_ERROR("SyscallVirtualFree", status);
++                }
++            }
++        }
++    }
++
++    return bPassed ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
++}
+
+diff --git a/config/Tests.json b/config/Tests.json
+index 1234567..abcdefg 100644
+--- a/config/Tests.json
++++ b/config/Tests.json
+@@ -485,6 +485,12 @@
+                     "evaluator": "Pass"
+                 }
+             ],
++            "PageReplacement": [
++                {
++                    "name": "PageReplacement",
++                    "type": "process",
++                    "evaluator": "Pass"
++                }
++            ],
+             "Swap": [
+                 {
+                     "name": "SwapBasic",
+
+diff --git a/config/HAL9000.json b/config/HAL9000.json
+index 1234567..abcdefg 100644
+--- a/config/HAL9000.json
++++ b/config/HAL9000.json
+@@ -279,6 +279,10 @@
+                     "source": "artifacts/apps/ZeroPage/ZeroPage.exe",
+                     "destination": "/Applications/ZeroPage.exe"
+                 },
++                {
++                    "source": "artifacts/apps/PageReplacement/PageReplacement.exe",
++                    "destination": "/Applications/PageReplacement.exe"
++                },
+                 {
+                     "source": "artifacts/apps/SwapLinear/SwapLinear.exe",
+                     "destination": "/Applications/SwapLinear.exe"
+
+diff --git a/HAL/HAL9000/src/debug/test/userprog/test_process.c b/HAL/HAL9000/src/debug/test/userprog/test_process.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/debug/test/userprog/test_process.c
++++ b/HAL/HAL9000/src/debug/test/userprog/test_process.c
+@@ -131,6 +131,9 @@ const PROCESS_TEST PROCESS_TESTS[] =
+     // zero-page
+     { "ZeroPage", "ZeroPage", NULL},
++
++    // page-replacement
++    { "PageReplacement", "PageReplacement", NULL},
+ };
+ 
+ const DWORD PROCESS_TOTAL_NO_OF_TESTS = ARRAYSIZE(PROCESS_TESTS);
