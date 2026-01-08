@@ -600,6 +600,11 @@ _ProcessInit(
         // Initialize syscall control
         pProcess->SyscallsDisabled = FALSE;
 
+        // Initialize address mapping tracking
+        LockInit(&pProcess->MappingLock);
+        LockSetName(&pProcess->MappingLock, "ProcMappingList");
+        InitializeListHead(&pProcess->AddressMappingList);
+
         // Do this as late as possible - we want to interfere as little as possible
         // with the system management in case something goes wrong (PID + full process
         // list management)
@@ -825,6 +830,7 @@ _ProcessDestroy(
 
     ExEventDestroy(&Process->TerminationEvt);
     LockDestroy(&Process->ThreadListLock);
+    LockDestroy(&Process->MappingLock);
 
     if (NULL != Process->FullCommandLine)
     {
@@ -841,6 +847,43 @@ _ProcessDestroy(
     if (NULL != Process->LoaderContext)
     {
         ExecutableLoaderUninit(&(Process->LoaderContext));
+    }
+
+    // Log and cleanup all PA-to-VA mappings for this process
+    {
+        PLIST_ENTRY pListEntry = NULL;
+        PLIST_ENTRY pListEntryTemp = NULL;
+        INTR_STATE oldState;
+
+        if (!IsListEmpty(&Process->AddressMappingList))
+        {
+            LOG("Process [%s] (PID 0x%X) Address Mappings:\n", 
+                ProcessGetName(Process), Process->Id);
+
+            LockAcquire(&Process->MappingLock, &oldState);
+            
+            // Iterate through all mappings and log them
+            for (pListEntry = Process->AddressMappingList.Flink;
+                 pListEntry != &Process->AddressMappingList;
+                 pListEntry = pListEntry->Flink)
+            {
+                PPA_VA_MAPPING pMapping = CONTAINING_RECORD(pListEntry, PA_VA_MAPPING, ListEntry);
+                LOG("  Mapping: Physical 0x%llX -> Virtual %p (%llu pages)\n", 
+                    pMapping->PhysicalAddress, pMapping->VirtualAddress, pMapping->PageCount);
+            }
+
+            // Free all mapping entries
+            pListEntry = RemoveHeadList(&Process->AddressMappingList);
+            while (pListEntry != &Process->AddressMappingList)
+            {
+                PPA_VA_MAPPING pMapping = CONTAINING_RECORD(pListEntry, PA_VA_MAPPING, ListEntry);
+                pListEntryTemp = pListEntry->Flink;
+                ExFreePoolWithTag(pMapping, HEAP_PROCESS_TAG);
+                pListEntry = pListEntryTemp;
+            }
+
+            LockRelease(&Process->MappingLock, oldState);
+        }
     }
 
     // Because the system process will never be destroyed it is ok to free

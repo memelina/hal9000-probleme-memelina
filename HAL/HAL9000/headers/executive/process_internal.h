@@ -10,6 +10,15 @@
 #define PROCESS_MAX_PHYSICAL_FRAMES     16
 #define PROCESS_MAX_OPEN_FILES          16
 
+// Physical to Virtual address mapping structure
+typedef struct _PA_VA_MAPPING
+{
+    PHYSICAL_ADDRESS                PhysicalAddress;
+    PVOID                           VirtualAddress;
+    QWORD                           PageCount;
+    LIST_ENTRY                      ListEntry;
+} PA_VA_MAPPING, *PPA_VA_MAPPING;
+
 typedef struct _PROCESS
 {
     REF_COUNT                       RefCnt;
@@ -73,6 +82,10 @@ typedef struct _PROCESS
 
     // Set to TRUE to disable all syscalls except SyscallIdDisableSyscalls
     BOOLEAN                         SyscallsDisabled;
+
+    // Lock and list for PA-to-VA address mappings
+    LOCK                            MappingLock;
+    LIST_ENTRY                      AddressMappingList;
 } PROCESS, *PPROCESS;
 
 //******************************************************************************

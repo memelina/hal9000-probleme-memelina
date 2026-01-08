@@ -584,6 +584,53 @@ VmmAllocRegionEx(
                 ASSERT(Mdl->ByteCount <= alignedSize);
 
                 _VmmMapDescribedRegion(pBaseAddress, Mdl, Rights, PagingData);
+
+                // Record the PA-to-VA mappings for each MDL pair for the current process
+                // Note: Only record if we're in a user-mode context (skip during kernel init)
+                {
+                    // Check if BaseAddress is in user-mode range (typically below 0x800000000000)
+                    if (pBaseAddress < (PVOID)0x800000000000ULL)
+                    {
+                        PTHREAD pCurrentThread = GetCurrentThread();
+                        if (pCurrentThread != NULL)
+                        {
+                            PPROCESS pCurrentProcess = pCurrentThread->Process;
+                            if (pCurrentProcess != NULL)
+                            {
+                                QWORD currentOffset = 0;
+                                for (DWORD i = 0; i < MdlGetNumberOfPairs(Mdl); ++i)
+                                {
+                                    PMDL_TRANSLATION_PAIR pMdlPair = MdlGetTranslationPair(Mdl, i);
+                                    PHYSICAL_ADDRESS alignedPa = (PHYSICAL_ADDRESS)AlignAddressLower(pMdlPair->Address, PAGE_SIZE);
+                                    QWORD alignedPaSize = AlignAddressUpper(pMdlPair->NumberOfBytes + AddressOffset(pMdlPair->Address, PAGE_SIZE), PAGE_SIZE);
+                                    QWORD pageCount = alignedPaSize / PAGE_SIZE;
+                                    PVOID pMappedVA = PtrOffset(pBaseAddress, currentOffset);
+
+                                    PPA_VA_MAPPING pMapping = ExAllocatePoolWithTag(PoolAllocateZeroMemory, 
+                                                                                    sizeof(PA_VA_MAPPING), 
+                                                                                    HEAP_PROCESS_TAG, 
+                                                                                    0);
+                                    if (pMapping != NULL)
+                                    {
+                                        INTR_STATE oldState;
+                                        pMapping->PhysicalAddress = alignedPa;
+                                        pMapping->VirtualAddress = pMappedVA;
+                                        pMapping->PageCount = pageCount;
+                                        
+                                        LockAcquire(&pCurrentProcess->MappingLock, &oldState);
+                                        InsertTailList(&pCurrentProcess->AddressMappingList, &pMapping->ListEntry);
+                                        LockRelease(&pCurrentProcess->MappingLock, oldState);
+                                        
+                                        LOG_TRACE_VMM("Recorded PA-to-VA mapping (MDL): PA=0x%llX, VA=%p, Pages=%llu\n", 
+                                                     alignedPa, pMappedVA, pageCount);
+                                    }
+                                    
+                                    currentOffset += alignedPaSize;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             else
             {
@@ -611,6 +658,41 @@ VmmAllocRegionEx(
                                      Uncacheable,
                                      PagingData
                 );
+
+                // Record the PA-to-VA mapping for the current process
+                // Note: Only record if we're in a user-mode context (skip during kernel init)
+                {
+                    // Check if BaseAddress is in user-mode range (typically below 0x800000000000)
+                    if (pBaseAddress < (PVOID)0x800000000000ULL)
+                    {
+                        PTHREAD pCurrentThread = GetCurrentThread();
+                        if (pCurrentThread != NULL)
+                        {
+                            PPROCESS pCurrentProcess = pCurrentThread->Process;
+                            if (pCurrentProcess != NULL)
+                            {
+                                PPA_VA_MAPPING pMapping = ExAllocatePoolWithTag(PoolAllocateZeroMemory, 
+                                                                                sizeof(PA_VA_MAPPING), 
+                                                                                HEAP_PROCESS_TAG, 
+                                                                                0);
+                                if (pMapping != NULL)
+                                {
+                                    INTR_STATE oldState;
+                                    pMapping->PhysicalAddress = pa;
+                                    pMapping->VirtualAddress = pBaseAddress;
+                                    pMapping->PageCount = noOfFrames;
+                                    
+                                    LockAcquire(&pCurrentProcess->MappingLock, &oldState);
+                                    InsertTailList(&pCurrentProcess->AddressMappingList, &pMapping->ListEntry);
+                                    LockRelease(&pCurrentProcess->MappingLock, oldState);
+                                    
+                                    LOG_TRACE_VMM("Recorded PA-to-VA mapping: PA=0x%llX, VA=%p, Pages=%u\n", 
+                                                 pa, pBaseAddress, noOfFrames);
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Check if the mapping is backed up by a file
                 if (FileObject != NULL)
