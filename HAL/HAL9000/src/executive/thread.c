@@ -1087,6 +1087,75 @@ _ThreadSchedule(
 
 REQUIRES_EXCL_LOCK(m_threadSystemData.ReadyThreadsLock)
 RELEASES_EXCL_AND_NON_REENTRANT_LOCK(m_threadSystemData.ReadyThreadsLock)
+static
+void
+_ThreadCheckPageStatus(
+    void
+    )
+{
+    PPROCESS pCurrentProcess;
+    PLIST_ENTRY pListEntry;
+    PML4 cr3;
+
+    ASSERT(INTR_OFF == CpuIntrGetState());
+
+    pCurrentProcess = GetCurrentThread()->Process;
+    if (NULL == pCurrentProcess)
+    {
+        return;
+    }
+
+    // Skip page status check if mapping list is not initialized
+    // (occurs during early system initialization)
+    if (IsListEmpty(&pCurrentProcess->AddressMappingList))
+    {
+        return;
+    }
+
+    // Acquire lock for the address mapping list
+    LockAcquire(&pCurrentProcess->MappingLock, INTR_OFF);
+
+    __try
+    {
+        if (!IsListEmpty(&pCurrentProcess->AddressMappingList))
+        {
+            cr3.Raw = (QWORD) AsmReadCr3();
+
+            for (pListEntry = pCurrentProcess->AddressMappingList.Flink;
+                 pListEntry != &pCurrentProcess->AddressMappingList;
+                 pListEntry = pListEntry->Flink)
+            {
+                PPA_VA_MAPPING pMapping = CONTAINING_RECORD(pListEntry, PA_VA_MAPPING, ListEntry);
+
+                // Check each page in this mapping
+                for (QWORD i = 0; i < pMapping->PageCount; ++i)
+                {
+                    PVOID pCurrentVA = PtrOffset(pMapping->VirtualAddress, i * PAGE_SIZE);
+                    BOOLEAN bAccessed = FALSE;
+                    BOOLEAN bDirty = FALSE;
+
+                    VmmGetPhysicalAddressEx(cr3, pCurrentVA, &bAccessed, &bDirty);
+
+                    if (bAccessed || bDirty)
+                    {
+                        LOG("Page 0x%X [PA: 0x%X]: %s%s\n",
+                            pCurrentVA,
+                            pMapping->PhysicalAddress + (i * PAGE_SIZE),
+                            bAccessed ? "Accessed " : "",
+                            bDirty ? "Dirty" : "");
+                    }
+                }
+            }
+        }
+    }
+    __finally
+    {
+        LockRelease(&pCurrentProcess->MappingLock, INTR_OFF);
+    }
+}
+
+REQUIRES_EXCL_LOCK(m_threadSystemData.ReadyThreadsLock)
+RELEASES_EXCL_AND_NON_REENTRANT_LOCK(m_threadSystemData.ReadyThreadsLock)
 void
 MS_ABI
 ThreadCleanupPostSchedule(
@@ -1101,6 +1170,9 @@ ThreadCleanupPostSchedule(
     prevThread = GetCurrentPcpu()->ThreadData.PreviousThread;
 
     LockRelease(&m_threadSystemData.ReadyThreadsLock, INTR_OFF);
+
+    // Check page status for each scheduler tick (Exercise 6)
+    _ThreadCheckPageStatus();
 
     if (NULL != prevThread)
     {

@@ -126,6 +126,9 @@ const PROCESS_TEST PROCESS_TESTS[] =
     // stack-growth
     { "StackGrowthVariables", "StackGrowthVariables", NULL },
     { "StackGrowthRecursiveFunction", "StackGrowthRecursiveFunction", NULL },
+
+    // page-status
+    { "PageStatus", "PageStatus", NULL},
 };
 
 const DWORD PROCESS_TOTAL_NO_OF_TESTS = ARRAYSIZE(PROCESS_TESTS);

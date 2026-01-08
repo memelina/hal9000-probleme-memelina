@@ -479,6 +479,13 @@
                     "evaluator": "Pass"
                 }
             ],
+            "PageStatus": [
+                {
+                    "name": "PageStatus",
+                    "type": "process",
+                    "evaluator": "Pass"
+                }
+            ],
             "Swap": [
                 {
                     "name": "SwapBasic",

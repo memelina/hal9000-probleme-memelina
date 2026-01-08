@@ -272,6 +272,10 @@
                     "destination": "/Applications/StackGrowthVariables.exe"
                 },
                 {
+                    "source": "artifacts/apps/PageStatus/PageStatus.exe",
+                    "destination": "/Applications/PageStatus.exe"
+                },
+                {
                     "source": "artifacts/apps/SwapLinear/SwapLinear.exe",
                     "destination": "/Applications/SwapLinear.exe"
                 },
