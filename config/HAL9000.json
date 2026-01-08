@@ -276,6 +276,10 @@
                     "destination": "/Applications/PageStatus.exe"
                 },
                 {
+                    "source": "artifacts/apps/ZeroPage/ZeroPage.exe",
+                    "destination": "/Applications/ZeroPage.exe"
+                },
+                {
                     "source": "artifacts/apps/SwapLinear/SwapLinear.exe",
                     "destination": "/Applications/SwapLinear.exe"
                 },

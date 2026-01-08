@@ -188,6 +188,12 @@ SyscallHandler(
                 (PVOID)pSyscallParameters[0]
             );
             break;
+        case SyscallIdMapZeroPage:
+            status = SyscallMapZeroPage();
+            break;
+        case SyscallIdUnmapZeroPage:
+            status = SyscallUnmapZeroPage();
+            break;
         case SyscallIdVirtualAlloc:
             status = SyscallVirtualAlloc(
                 (PVOID)pSyscallParameters[0],
@@ -1131,3 +1137,47 @@ SyscallMutexDestroy(
 }
 
 // STUDENT TODO: implement the rest of the syscalls
+
+STATUS
+SyscallMapZeroPage(
+    void
+    )
+{
+    PTHREAD pThread;
+    PPROCESS pProcess;
+
+    pThread = GetCurrentThread();
+    ASSERT(pThread != NULL);
+
+    pProcess = pThread->Process;
+    ASSERT(pProcess != NULL);
+
+    // Mark page zero as valid for lazy allocation
+    pProcess->ZeroPageMapped = TRUE;
+
+    LOG_TRACE_THREAD("Page zero marked as mapped for process [%s]\n", pProcess->ProcessName);
+
+    return STATUS_SUCCESS;
+}
+
+STATUS
+SyscallUnmapZeroPage(
+    void
+    )
+{
+    PTHREAD pThread;
+    PPROCESS pProcess;
+
+    pThread = GetCurrentThread();
+    ASSERT(pThread != NULL);
+
+    pProcess = pThread->Process;
+    ASSERT(pProcess != NULL);
+
+    // Mark page zero as invalid
+    pProcess->ZeroPageMapped = FALSE;
+
+    LOG_TRACE_THREAD("Page zero marked as unmapped for process [%s]\n", pProcess->ProcessName);
+
+    return STATUS_SUCCESS;
+}

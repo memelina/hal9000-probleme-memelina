@@ -836,10 +836,31 @@ VmmSolvePageFault(
     ASSERT(INTR_OFF == CpuIntrGetState());
     ASSERT(PagingData != NULL);
 
-    // we will certainly not use the first virtual page of memory
+    // Check for page zero access
     if (NULL == (PVOID) AlignAddressLower(FaultingAddress, PAGE_SIZE))
     {
-        return FALSE;
+        // Page zero access - check if it's allowed by the process
+        PTHREAD pThread = GetCurrentThread();
+        if (pThread != NULL && pThread->Process != NULL)
+        {
+            if (!pThread->Process->ZeroPageMapped)
+            {
+                // Page zero is not allowed - deny the fault which will terminate the process
+                LOG_ERROR("Page zero access denied for process [%s] - denying fault\n", pThread->Process->ProcessName);
+                return FALSE;
+            }
+            else
+            {
+                // Page zero is allowed - continue with normal fault handling
+                LOG_TRACE_VMM("Page zero access allowed for process [%s]\n", pThread->Process->ProcessName);
+                // Fall through to process normally
+            }
+        }
+        else
+        {
+            // No process context - deny page zero access
+            return FALSE;
+        }
     }
 
     bKernelAddress = _VmIsKernelAddress(FaultingAddress);

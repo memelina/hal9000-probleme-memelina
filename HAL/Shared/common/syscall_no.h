@@ -47,5 +47,9 @@ typedef enum _SYSCALL_ID
     // Memory swapping
     SyscallIdSwapOut,
 
-    SyscallIdReserved = SyscallIdSwapOut + 1
+    // Page zero mapping control
+    SyscallIdMapZeroPage,
+    SyscallIdUnmapZeroPage,
+
+    SyscallIdReserved = SyscallIdUnmapZeroPage + 1
 } SYSCALL_ID;

@@ -1,0 +1,355 @@
+diff --git a/HAL/Shared/common/syscall_no.h b/HAL/Shared/common/syscall_no.h
+index 1234567..abcdefg 100644
+--- a/HAL/Shared/common/syscall_no.h
++++ b/HAL/Shared/common/syscall_no.h
+@@ -45,7 +45,10 @@ typedef enum _SYSCALL_ID
+     // Memory swapping
+     SyscallIdSwapOut,
+ 
+-    SyscallIdReserved = SyscallIdSwapOut + 1
++    // Page zero mapping control
++    SyscallIdMapZeroPage,
++    SyscallIdUnmapZeroPage,
++
++    SyscallIdReserved = SyscallIdUnmapZeroPage + 1
+ } SYSCALL_ID;
+ 
+diff --git a/HAL/Shared/common/syscall_func.h b/HAL/Shared/common/syscall_func.h
+index 1234567..abcdefg 100644
+--- a/HAL/Shared/common/syscall_func.h
++++ b/HAL/Shared/common/syscall_func.h
+@@ -464,3 +464,27 @@ STATUS
+ SyscallSwapOut(
+     IN       PVOID          VirtualAddress
+     );
++
++// SyscallIdMapZeroPage
++//******************************************************************************
++// Function:     SyscallMapZeroPage
++// Description:  Marks the first page (page zero) as valid for allocation. When
++//               a page fault occurs on page zero, the OS will allocate a
++//               physical frame, zero it, and map it transparently.
++// Returns:      STATUS - STATUS_SUCCESS if operation succeeded
++//******************************************************************************
++STATUS
++SyscallMapZeroPage(
++    void
++    );
++
++// SyscallIdUnmapZeroPage
++//******************************************************************************
++// Function:     SyscallUnmapZeroPage
++// Description:  Marks the first page (page zero) as invalid. When a page fault
++//               occurs on page zero after this call, the OS will terminate the
++//               process.
++// Returns:      STATUS - STATUS_SUCCESS if operation succeeded
++//******************************************************************************
++STATUS
++SyscallUnmapZeroPage(
++    void
++    );
+diff --git a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+index 1234567..abcdefg 100644
+--- a/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
++++ b/HAL/User-mode/Utils/UsermodeLibrary/src/syscall_if.c
+@@ -288,3 +288,20 @@ SyscallSwapOut(
+ {
+     return SyscallEntry(SyscallIdSwapOut, VirtualAddress, 0, 0, 0, 0);
+ }
++
++// SyscallIdMapZeroPage
++STATUS
++SyscallMapZeroPage(
++    void
++    )
++{
++    return SyscallEntry(SyscallIdMapZeroPage, 0, 0, 0, 0, 0);
++}
++
++// SyscallIdUnmapZeroPage
++STATUS
++SyscallUnmapZeroPage(
++    void
++    )
++{
++    return SyscallEntry(SyscallIdUnmapZeroPage, 0, 0, 0, 0, 0);
++}
+diff --git a/HAL/HAL9000/headers/executive/process_internal.h b/HAL/HAL9000/headers/executive/process_internal.h
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/headers/executive/process_internal.h
++++ b/HAL/HAL9000/headers/executive/process_internal.h
+@@ -83,6 +83,9 @@ typedef struct _PROCESS
+ 
+     // Lock and list for PA-to-VA address mappings
+     LOCK                            MappingLock;
+     LIST_ENTRY                      AddressMappingList;
++
++    // Page zero mapping control: TRUE if page 0 can be lazily allocated, FALSE if access should fail
++    BOOLEAN                         ZeroPageMapped;
+ } PROCESS, *PPROCESS;
+ 
+diff --git a/HAL/HAL9000/src/executive/process.c b/HAL/HAL9000/src/executive/process.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/executive/process.c
++++ b/HAL/HAL9000/src/executive/process.c
+@@ -605,6 +605,9 @@ _ProcessCreateEx(
+         LockSetName(&pProcess->MappingLock, "ProcMappingList");
+         InitializeListHead(&pProcess->AddressMappingList);
+ 
++        // Initialize page zero mapping control (by default, page 0 is not mapped)
++        pProcess->ZeroPageMapped = FALSE;
++
+         // Do this as late as possible - we want to interfere as little as possible
+         // with the system management in case something goes wrong (PID + full process
+         // list management)
+diff --git a/HAL/HAL9000/src/usermode/syscall.c b/HAL/HAL9000/src/usermode/syscall.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/usermode/syscall.c
++++ b/HAL/HAL9000/src/usermode/syscall.c
+@@ -186,6 +186,10 @@ SyscallDispatcher(
+         case SyscallIdSwapOut:
+             status = SyscallSwapOut(
+                 (PVOID)pSyscallParameters[0]
++            );
++            break;
++        case SyscallIdMapZeroPage:
++            status = SyscallMapZeroPage();
++            break;
++        case SyscallIdUnmapZeroPage:
++            status = SyscallUnmapZeroPage();
+             break;
+         case SyscallIdVirtualAlloc:
+ 
+@@ -1140,3 +1144,43 @@ SyscallMutexDestroy(
+     return STATUS_SUCCESS;
+ }
+ 
++STATUS
++SyscallMapZeroPage(
++    void
++    )
++{
++    PTHREAD pThread;
++    PPROCESS pProcess;
++
++    pThread = GetCurrentThread();
++    ASSERT(pThread != NULL);
++
++    pProcess = pThread->Process;
++    ASSERT(pProcess != NULL);
++
++    // Mark page zero as valid for lazy allocation
++    pProcess->ZeroPageMapped = TRUE;
++
++    LOG_TRACE_THREAD("Page zero marked as mapped for process [%s]\n", pProcess->ProcessName);
++
++    return STATUS_SUCCESS;
++}
++
++STATUS
++SyscallUnmapZeroPage(
++    void
++    )
++{
++    PTHREAD pThread;
++    PPROCESS pProcess;
++
++    pThread = GetCurrentThread();
++    ASSERT(pThread != NULL);
++
++    pProcess = pThread->Process;
++    ASSERT(pProcess != NULL);
++
++    // Mark page zero as invalid
++    pProcess->ZeroPageMapped = FALSE;
++
++    LOG_TRACE_THREAD("Page zero marked as unmapped for process [%s]\n", pProcess->ProcessName);
++
++    return STATUS_SUCCESS;
++}
+diff --git a/HAL/HAL9000/src/core/memory/vmm.c b/HAL/HAL9000/src/core/memory/vmm.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/core/memory/vmm.c
++++ b/HAL/HAL9000/src/core/memory/vmm.c
+@@ -838,7 +838,31 @@ VmmSolvePageFault(
+     ASSERT(INTR_OFF == CpuIntrGetState());
+     ASSERT(PagingData != NULL);
+ 
+-    // we will certainly not use the first virtual page of memory
++    // Check for page zero access
++    if (NULL == (PVOID) AlignAddressLower(FaultingAddress, PAGE_SIZE))
++    {
++        // Page zero access - check if it's allowed by the process
++        PTHREAD pThread = GetCurrentThread();
++        if (pThread != NULL && pThread->Process != NULL)
++        {
++            if (!pThread->Process->ZeroPageMapped)
++            {
++                // Page zero is not allowed - deny the fault which will terminate the process
++                LOG_ERROR("Page zero access denied for process [%s] - denying fault\n", pThread->Process->ProcessName);
++                return FALSE;
++            }
++            else
++            {
++                // Page zero is allowed - continue with normal fault handling
++                LOG_TRACE_VMM("Page zero access allowed for process [%s]\n", pThread->Process->ProcessName);
++                // Fall through to process normally
++            }
++        }
++        else
++        {
++            // No process context - deny page zero access
++            return FALSE;
++        }
++    }
+ 
+     bKernelAddress = _VmIsKernelAddress(FaultingAddress);
+ 
+diff --git a/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt b/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt
+index 1234567..abcdefg 100644
+--- a/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt
++++ b/HAL/User-mode/Applications/Tests/VirtualMemory/CMakeLists.txt
+@@ -4,5 +4,6 @@ add_subdirectory(ProcessQuota)
+ add_subdirectory(StackGrowth)
+ add_subdirectory(Swap)
+ add_subdirectory(PageStatus)
++add_subdirectory(ZeroPage)
+ add_subdirectory(Syscalls)
+ 
+diff --git a/HAL/User-mode/Applications/Tests/VirtualMemory/ZeroPage/CMakeLists.txt b/HAL/User-mode/Applications/Tests/VirtualMemory/ZeroPage/CMakeLists.txt
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/HAL/User-mode/Applications/Tests/VirtualMemory/ZeroPage/CMakeLists.txt
+@@ -0,0 +1,23 @@
++cmake_minimum_required(VERSION 3.28.3 FATAL_ERROR)
++
++set(APP_ZEROPAGE_INCLUDES
++    ${PROJECT_SOURCE_DIR}/Shared/common
++)
++
++if (CMAKE_C_COMPILER_ID STREQUAL "MSVC")
++    set(APP_ZEROPAGE_PDB_FLAG
++        $<$<COMPILE_LANGUAGE:C>:/Fd:$<TARGET_FILE_DIR:ZeroPage.exe>/ZeroPage.pdb>
++    )
++endif()
++
++file(GLOB_RECURSE APP_ZEROPAGE_SOURCES src/*.c src/*.yasm)
++
++add_executable(ZeroPage.exe ${APP_ZEROPAGE_SOURCES})
++target_include_directories(ZeroPage.exe PUBLIC $<$<COMPILE_LANGUAGE:C>:${APP_ZEROPAGE_INCLUDES}>)
++target_compile_options(ZeroPage.exe PRIVATE ${APP_FLAGS} PRIVATE ${APP_ZEROPAGE_PDB_FLAG})
++target_compile_definitions(ZeroPage.exe PRIVATE ${GLOBAL_DEFINES} PRIVATE ${MBCS_DEFINE})
++target_link_libraries(ZeroPage.exe PRIVATE UsermodeLibrary CommonLibNoLocks CompilerAbstraction)
++target_link_options(ZeroPage.exe PRIVATE ${APP_LINK_FLAGS})
++
++install(TARGETS ZeroPage.exe DESTINATION apps/ZeroPage)
++install(FILES $<TARGET_FILE_DIR:ZeroPage.exe>/ZeroPage.pdb DESTINATION apps/ZeroPage OPTIONAL)
+diff --git a/HAL/User-mode/Applications/Tests/VirtualMemory/ZeroPage/src/main.c b/HAL/User-mode/Applications/Tests/VirtualMemory/ZeroPage/src/main.c
+new file mode 100644
+index 0000000..1234567
+--- /dev/null
++++ b/HAL/User-mode/Applications/Tests/VirtualMemory/ZeroPage/src/main.c
+@@ -0,0 +1,56 @@
++#include "common_lib.h"
++#include "syscall_if.h"
++#include "um_lib_helper.h"
++#include "cal_seh.h"
++
++STATUS
++__main(
++    DWORD       argc,
++    char**      argv
++)
++{
++    STATUS status;
++    volatile BYTE* pZeroPage;
++    volatile BYTE* pAllocatedAddress;
++    BOOLEAN bPassed;
++
++    UNREFERENCED_PARAMETER(argc);
++    UNREFERENCED_PARAMETER(argv);
++
++    pZeroPage = (volatile BYTE*) 0;
++    pAllocatedAddress = NULL;
++    bPassed = FALSE;
++
++    __try
++    {
++        // Test 1: Try to access page zero without mapping it (should crash)
++        LOG("Test 1: Attempting to access page zero without mapping...\n");
++        LOG("This should cause a page fault and terminate the process...\n");
++        
++        // Call the unmapped function before trying to access
++        status = SyscallUnmapZeroPage();
++        if (!SUCCEEDED(status))
++        {
++            LOG_FUNC_ERROR("SyscallUnmapZeroPage", status);
++            __leave;
++        }
++
++        LOG("Page zero marked as unmapped\n");
++        
++        // Try to access page zero - this should cause termination
++        LOG("About to access page zero at 0x%X\n", pZeroPage);
++        pZeroPage[0] = 0;  // This should cause a page fault and process termination
++        LOG("ERROR: Should not reach here!\n");
++        __leave;
++    }
++    __finally
++    {
++        if (bPassed)
++        {
++            LOG_TEST_PASS;
++        }
++    }
++
++    return STATUS_SUCCESS;
++}
+diff --git a/HAL/HAL9000/src/debug/test/userprog/test_process.c b/HAL/HAL9000/src/debug/test/userprog/test_process.c
+index 1234567..abcdefg 100644
+--- a/HAL/HAL9000/src/debug/test/userprog/test_process.c
++++ b/HAL/HAL9000/src/debug/test/userprog/test_process.c
+@@ -129,5 +129,8 @@ USERMODE_TEST PROCESS_TESTS[] = {
+ 
+     // page-status
+     { "PageStatus", "PageStatus", NULL},
++
++    // zero-page
++    { "ZeroPage", "ZeroPage", NULL},
+ };
+ 
+ const DWORD PROCESS_TOTAL_NO_OF_TESTS = ARRAYSIZE(PROCESS_TESTS);
+diff --git a/config/Tests.json b/config/Tests.json
+index 1234567..abcdefg 100644
+--- a/config/Tests.json
++++ b/config/Tests.json
+@@ -480,6 +480,14 @@
+                     "evaluator": "Pass"
+                 }
+             ],
++            "ZeroPage": [
++                {
++                    "name": "ZeroPage",
++                    "type": "process",
++                    "evaluator": "Pass"
++                }
++            ],
+             "Swap": [
+                 {
+                     "name": "SwapBasic",
+diff --git a/config/HAL9000.json b/config/HAL9000.json
+index 1234567..abcdefg 100644
+--- a/config/HAL9000.json
++++ b/config/HAL9000.json
+@@ -277,6 +277,10 @@
+                     "source": "artifacts/apps/PageStatus/PageStatus.exe",
+                     "destination": "/Applications/PageStatus.exe"
+                 },
++                {
++                    "source": "artifacts/apps/ZeroPage/ZeroPage.exe",
++                    "destination": "/Applications/ZeroPage.exe"
++                },
+                 {
+                     "source": "artifacts/apps/SwapLinear/SwapLinear.exe",
+                     "destination": "/Applications/SwapLinear.exe"

@@ -86,6 +86,9 @@ typedef struct _PROCESS
     // Lock and list for PA-to-VA address mappings
     LOCK                            MappingLock;
     LIST_ENTRY                      AddressMappingList;
+
+    // Page zero mapping control: TRUE if page 0 can be lazily allocated, FALSE if access should fail
+    BOOLEAN                         ZeroPageMapped;
 } PROCESS, *PPROCESS;
 
 //******************************************************************************

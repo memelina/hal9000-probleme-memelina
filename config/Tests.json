@@ -486,6 +486,13 @@
                     "evaluator": "Pass"
                 }
             ],
+            "ZeroPage": [
+                {
+                    "name": "ZeroPage",
+                    "type": "process",
+                    "evaluator": "Pass"
+                }
+            ],
             "Swap": [
                 {
                     "name": "SwapBasic",

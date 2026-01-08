@@ -605,6 +605,9 @@ _ProcessInit(
         LockSetName(&pProcess->MappingLock, "ProcMappingList");
         InitializeListHead(&pProcess->AddressMappingList);
 
+        // Initialize page zero mapping control (by default, page 0 is not mapped)
+        pProcess->ZeroPageMapped = FALSE;
+
         // Do this as late as possible - we want to interfere as little as possible
         // with the system management in case something goes wrong (PID + full process
         // list management)

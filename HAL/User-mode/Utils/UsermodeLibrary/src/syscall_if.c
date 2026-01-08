@@ -284,3 +284,20 @@ SyscallSwapOut(
 {
     return SyscallEntry(SyscallIdSwapOut, VirtualAddress, 0, 0, 0, 0);
 }
+// SyscallIdMapZeroPage
+STATUS
+SyscallMapZeroPage(
+    void
+    )
+{
+    return SyscallEntry(SyscallIdMapZeroPage, 0, 0, 0, 0, 0);
+}
+
+// SyscallIdUnmapZeroPage
+STATUS
+SyscallUnmapZeroPage(
+    void
+    )
+{
+    return SyscallEntry(SyscallIdUnmapZeroPage, 0, 0, 0, 0, 0);
+}

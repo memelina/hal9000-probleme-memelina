@@ -129,6 +129,9 @@ const PROCESS_TEST PROCESS_TESTS[] =
 
     // page-status
     { "PageStatus", "PageStatus", NULL},
+
+    // zero-page
+    { "ZeroPage", "ZeroPage", NULL},
 };
 
 const DWORD PROCESS_TOTAL_NO_OF_TESTS = ARRAYSIZE(PROCESS_TESTS);

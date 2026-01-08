@@ -462,3 +462,28 @@ STATUS
 SyscallSwapOut(
     IN       PVOID          VirtualAddress
     );
+// SyscallIdMapZeroPage
+//******************************************************************************
+// Function:     SyscallMapZeroPage
+// Description:  Marks the first page (page zero) as valid for allocation. When
+//               a page fault occurs on page zero, the OS will allocate a
+//               physical frame, zero it, and map it transparently.
+// Returns:      STATUS - STATUS_SUCCESS if operation succeeded
+//******************************************************************************
+STATUS
+SyscallMapZeroPage(
+    void
+    );
+
+// SyscallIdUnmapZeroPage
+//******************************************************************************
+// Function:     SyscallUnmapZeroPage
+// Description:  Marks the first page (page zero) as invalid. When a page fault
+//               occurs on page zero after this call, the OS will terminate the
+//               process.
+// Returns:      STATUS - STATUS_SUCCESS if operation succeeded
+//******************************************************************************
+STATUS
+SyscallUnmapZeroPage(
+    void
+    );
