@@ -34,3 +34,4 @@
 #define HEAP_PROCESS_TAG                ':CRP'
 #define HEAP_BOOT_TAG                   'TOOB'
 #define HEAP_TAG_GLOBAL_VAR             ':RVG'
+#define HEAP_TAG_MUTEX                  ':XUM'

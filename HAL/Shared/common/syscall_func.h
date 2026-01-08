@@ -382,3 +382,67 @@ SyscallGetGlobalVariable(
     IN                              DWORD   VarLength,
     OUT                             PQWORD  Value
     );
+
+// SyscallIdMutexInit
+//******************************************************************************
+// Function:     SyscallMutexInit
+// Description:  Initializes a new mutex synchronization primitive. The mutex
+//               is allocated from kernel pool and a user-mode handle (pointer)
+//               is returned. The caller is responsible for freeing the mutex
+//               using SyscallMutexDestroy.
+// Returns:      STATUS - STATUS_SUCCESS if mutex initialized successfully
+//               STATUS_INVALID_PARAMETER if Mutex pointer is NULL
+//               STATUS_HEAP_INSUFFICIENT_RESOURCES if cannot allocate mutex
+// Parameter:    OUT UM_HANDLE* Mutex - pointer to receive the mutex handle
+//******************************************************************************
+STATUS
+SyscallMutexInit(
+    OUT         UM_HANDLE*          Mutex
+    );
+
+// SyscallIdMutexAcquire
+//******************************************************************************
+// Function:     SyscallMutexAcquire
+// Description:  Acquires ownership of a mutex. If the mutex is already owned
+//               by another thread, the caller will block until the mutex is
+//               released. A single thread can acquire the same mutex multiple
+//               times (recursive acquisition).
+// Returns:      STATUS - STATUS_SUCCESS if mutex acquired successfully
+//               STATUS_INVALID_PARAMETER if Mutex handle is invalid
+// Parameter:    IN UM_HANDLE Mutex - handle to the mutex to acquire
+//******************************************************************************
+STATUS
+SyscallMutexAcquire(
+    IN       UM_HANDLE          Mutex
+    );
+
+// SyscallIdMutexRelease
+//******************************************************************************
+// Function:     SyscallMutexRelease
+// Description:  Releases ownership of a mutex previously acquired via
+//               SyscallMutexAcquire. For recursive mutexes, the acquisition
+//               count is decremented and the mutex is only fully released
+//               when the count reaches zero.
+// Returns:      STATUS - STATUS_SUCCESS if mutex released successfully
+//               STATUS_INVALID_PARAMETER if Mutex handle is invalid
+// Parameter:    IN UM_HANDLE Mutex - handle to the mutex to release
+//******************************************************************************
+STATUS
+SyscallMutexRelease(
+    IN       UM_HANDLE          Mutex
+    );
+
+// SyscallIdMutexDestroy
+//******************************************************************************
+// Function:     SyscallMutexDestroy
+// Description:  Destroys a mutex synchronization primitive and frees
+//               associated kernel resources. The mutex must not be owned
+//               by any thread at the time of destruction.
+// Returns:      STATUS - STATUS_SUCCESS if mutex destroyed successfully
+//               STATUS_INVALID_PARAMETER if Mutex handle is invalid
+// Parameter:    IN UM_HANDLE Mutex - handle to the mutex to destroy
+//******************************************************************************
+STATUS
+SyscallMutexDestroy(
+    IN       UM_HANDLE          Mutex
+    );

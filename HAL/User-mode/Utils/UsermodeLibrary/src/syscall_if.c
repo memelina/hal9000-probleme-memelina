@@ -239,3 +239,39 @@ SyscallGetGlobalVariable(
 {
     return SyscallEntry(SyscallIdGetGlobalVariable, VariableName, VarLength, Value, 0, 0);
 }
+
+// SyscallIdMutexInit
+STATUS
+SyscallMutexInit(
+    OUT         UM_HANDLE*          Mutex
+    )
+{
+    return SyscallEntry(SyscallIdMutexInit, Mutex, 0, 0, 0, 0);
+}
+
+// SyscallIdMutexAcquire
+STATUS
+SyscallMutexAcquire(
+    IN          UM_HANDLE           Mutex
+    )
+{
+    return SyscallEntry(SyscallIdMutexAcquire, Mutex, 0, 0, 0, 0);
+}
+
+// SyscallIdMutexRelease
+STATUS
+SyscallMutexRelease(
+    IN          UM_HANDLE           Mutex
+    )
+{
+    return SyscallEntry(SyscallIdMutexRelease, Mutex, 0, 0, 0, 0);
+}
+
+// SyscallIdMutexDestroy
+STATUS
+SyscallMutexDestroy(
+    IN          UM_HANDLE           Mutex
+    )
+{
+    return SyscallEntry(SyscallIdMutexDestroy, Mutex, 0, 0, 0, 0);
+}

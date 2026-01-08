@@ -38,5 +38,11 @@ typedef enum _SYSCALL_ID
     SyscallIdSetGlobalVariable,
     SyscallIdGetGlobalVariable,
 
-    SyscallIdReserved = SyscallIdGetGlobalVariable + 1
+    // Synchronization primitives
+    SyscallIdMutexInit,
+    SyscallIdMutexAcquire,
+    SyscallIdMutexRelease,
+    SyscallIdMutexDestroy,
+
+    SyscallIdReserved = SyscallIdMutexDestroy + 1
 } SYSCALL_ID;

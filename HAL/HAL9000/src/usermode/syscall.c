@@ -161,6 +161,26 @@ SyscallHandler(
                 (PQWORD)pSyscallParameters[2]
             );
             break;
+        case SyscallIdMutexInit:
+            status = SyscallMutexInit(
+                (UM_HANDLE*)pSyscallParameters[0]
+            );
+            break;
+        case SyscallIdMutexAcquire:
+            status = SyscallMutexAcquire(
+                (UM_HANDLE)pSyscallParameters[0]
+            );
+            break;
+        case SyscallIdMutexRelease:
+            status = SyscallMutexRelease(
+                (UM_HANDLE)pSyscallParameters[0]
+            );
+            break;
+        case SyscallIdMutexDestroy:
+            status = SyscallMutexDestroy(
+                (UM_HANDLE)pSyscallParameters[0]
+            );
+            break;
         // STUDENT TODO: implement the rest of the syscalls 
         default:
             LOG_ERROR("Unimplemented syscall called from User-space!\n");
@@ -747,6 +767,184 @@ SyscallProcessCreate(
     }
 
     return status;
+}
+
+// SyscallIdMutexInit
+//******************************************************************************
+// Function:     SyscallMutexInit
+// Description:  Initializes a new mutex synchronization primitive. The mutex
+//               is allocated from kernel pool and a user-mode handle (pointer)
+//               is returned. The caller is responsible for freeing the mutex
+//               using SyscallMutexDestroy.
+//******************************************************************************
+STATUS
+SyscallMutexInit(
+    OUT         UM_HANDLE*          Mutex
+    )
+{
+    STATUS status;
+    PPROCESS pCurrentProcess;
+    PMUTEX pMutex;
+
+    if (Mutex == NULL)
+    {
+        LOG_ERROR("SyscallMutexInit: Mutex pointer is NULL\n");
+        return STATUS_INVALID_PARAMETER1;
+    }
+
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL)
+    {
+        LOG_ERROR("SyscallMutexInit: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // Validate that Mutex pointer is in user-mode space
+    status = MmuIsBufferValid(Mutex, sizeof(UM_HANDLE), PAGE_RIGHTS_WRITE, pCurrentProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallMutexInit: Mutex buffer validation failed\n");
+        return status;
+    }
+
+    // Allocate memory for the mutex
+    pMutex = (PMUTEX)ExAllocatePoolWithTag(PoolAllocateZeroMemory, sizeof(MUTEX), HEAP_TAG_MUTEX, 0);
+    if (pMutex == NULL)
+    {
+        LOG_ERROR("SyscallMutexInit: Failed to allocate memory for mutex\n");
+        return STATUS_HEAP_INSUFFICIENT_RESOURCES;
+    }
+
+    // Initialize the mutex as non-recursive
+    MutexInit(pMutex, FALSE);
+
+    // Return the mutex pointer as a handle
+    *Mutex = (UM_HANDLE)pMutex;
+    LOG_TRACE_USERMODE("SyscallMutexInit: Created new mutex at 0x%llX\n", (QWORD)pMutex);
+
+    return STATUS_SUCCESS;
+}
+
+// SyscallIdMutexAcquire
+//******************************************************************************
+// Function:     SyscallMutexAcquire
+// Description:  Acquires ownership of a mutex. If the mutex is already owned
+//               by another thread, the caller will block until the mutex is
+//               released.
+//******************************************************************************
+STATUS
+SyscallMutexAcquire(
+    IN       UM_HANDLE          Mutex
+    )
+{
+    STATUS status;
+    PMUTEX pMutex;
+    PPROCESS pCurrentProcess;
+
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL)
+    {
+        LOG_ERROR("SyscallMutexAcquire: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // The UM_HANDLE is directly a pointer to the mutex
+    pMutex = (PMUTEX)Mutex;
+
+    // Validate that the pointer points to valid user-mode memory
+    status = MmuIsBufferValid(pMutex, sizeof(MUTEX), PAGE_RIGHTS_READ | PAGE_RIGHTS_WRITE, pCurrentProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallMutexAcquire: Invalid mutex handle 0x%llX\n", Mutex);
+        return status;
+    }
+
+    // Acquire the mutex
+    MutexAcquire(pMutex);
+    LOG_TRACE_USERMODE("SyscallMutexAcquire: Acquired mutex at 0x%llX\n", Mutex);
+
+    return STATUS_SUCCESS;
+}
+
+// SyscallIdMutexRelease
+//******************************************************************************
+// Function:     SyscallMutexRelease
+// Description:  Releases ownership of a mutex previously acquired via
+//               SyscallMutexAcquire.
+//******************************************************************************
+STATUS
+SyscallMutexRelease(
+    IN       UM_HANDLE          Mutex
+    )
+{
+    STATUS status;
+    PMUTEX pMutex;
+    PPROCESS pCurrentProcess;
+
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL)
+    {
+        LOG_ERROR("SyscallMutexRelease: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // The UM_HANDLE is directly a pointer to the mutex
+    pMutex = (PMUTEX)Mutex;
+
+    // Validate that the pointer points to valid user-mode memory
+    status = MmuIsBufferValid(pMutex, sizeof(MUTEX), PAGE_RIGHTS_READ | PAGE_RIGHTS_WRITE, pCurrentProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallMutexRelease: Invalid mutex handle 0x%llX\n", Mutex);
+        return status;
+    }
+
+    // Release the mutex
+    MutexRelease(pMutex);
+    LOG_TRACE_USERMODE("SyscallMutexRelease: Released mutex at 0x%llX\n", Mutex);
+
+    return STATUS_SUCCESS;
+}
+
+// SyscallIdMutexDestroy
+//******************************************************************************
+// Function:     SyscallMutexDestroy
+// Description:  Destroys a mutex synchronization primitive and frees
+//               associated kernel resources.
+//******************************************************************************
+STATUS
+SyscallMutexDestroy(
+    IN       UM_HANDLE          Mutex
+    )
+{
+    STATUS status;
+    PMUTEX pMutex;
+    PPROCESS pCurrentProcess;
+
+    pCurrentProcess = GetCurrentProcess();
+    if (pCurrentProcess == NULL)
+    {
+        LOG_ERROR("SyscallMutexDestroy: Failed to get current process\n");
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    // The UM_HANDLE is directly a pointer to the mutex
+    pMutex = (PMUTEX)Mutex;
+
+    // Validate that the pointer points to valid user-mode memory
+    status = MmuIsBufferValid(pMutex, sizeof(MUTEX), PAGE_RIGHTS_READ | PAGE_RIGHTS_WRITE, pCurrentProcess);
+    if (!SUCCEEDED(status))
+    {
+        LOG_ERROR("SyscallMutexDestroy: Invalid mutex handle 0x%llX\n", Mutex);
+        return status;
+    }
+
+    // Destroy the mutex
+    MutexDestroy(pMutex);
+    ExFreePoolWithTag((PVOID)pMutex, HEAP_TAG_MUTEX);
+    LOG_TRACE_USERMODE("SyscallMutexDestroy: Destroyed mutex at 0x%llX\n", Mutex);
+
+    return STATUS_SUCCESS;
 }
 
 // STUDENT TODO: implement the rest of the syscalls
